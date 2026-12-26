@@ -13,6 +13,20 @@ RESTART_DELAY="${CARROT_WEB_RESTART_DELAY:-2}"
 if [[ $DIR == /data/openpilot && $PORT == 7000 && -f /AGNOS && -f /TICI &&
       ${CARROT_WEB_FALLBACK:-0} != 1 && -f $DIR/scripts/carrot_web_native.sh &&
       ( ! -e /data/params/d/CarrotWebMode || $(cat /data/params/d/CarrotWebMode 2>/dev/null) == 1 ) ]]; then
+  # Modern web has no /ws/compact_state; serve it read-only on 7001 for
+  # Carrot3D. The env flag stops the Legacy fallback re-exec from
+  # starting a second copy.
+  if [[ -z ${CARROT_COMPACT_SIDECAR:-} && -n $PY_BIN ]]; then
+    export CARROT_COMPACT_SIDECAR=1
+    (
+      while true; do
+        if cd -P -- "$DIR"; then
+          "$PY_BIN" -m openpilot.selfdrive.carrot.compact_sidecar --host 0.0.0.0 --port 7001
+        fi
+        sleep 2
+      done
+    ) &
+  fi
   source "$DIR/scripts/carrot_web_native.sh" "$DIR" external
 fi
 
