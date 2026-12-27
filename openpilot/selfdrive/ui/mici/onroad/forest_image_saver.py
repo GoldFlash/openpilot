@@ -73,6 +73,7 @@ class ForestImageSaver(MochiSaver):
     self._was_stopped = False  # 정지 상태였는지 (출발 감지용 래치)
     self._prev_brake_hold = False  # 직전 오토홀드 상태 (해제 순간 감지용)
     self._brake_hold_until = 0.0  # 오토홀드 신호 짧은 끊김 래치 (장면 깜빡임 방지)
+    self._brake_hold_since = None  # 실제 오토홀드 신호가 이어지기 시작한 시각
     self._traffic_until = 0.0  # 정지신호 인식 짧은 끊김 래치
     self._traffic_state = 0  # 신호등 배지 마지막 상태 (배지 깜빡임 방지)
     self._traffic_state_until = 0.0
@@ -237,11 +238,19 @@ class ForestImageSaver(MochiSaver):
       traffic_state = 0
     # 정지 중 오토홀드/정지신호 신호가 짧게 끊겼다 붙으면 장면이
     # traffic<->autohold<->driving으로 오가며 깜빡인다. 1.2초 래치로 흡수한다.
+    # 단, 실제 오토홀드 신호가 순간적으로만 스쳐도 래치가 걸려
+    # autohold 장면이 1초쯤 끼어들었다. 신호가 0.8초 이상 이어진
+    # 경우에만 오토홀드로 확정하고, 그 뒤의 짧은 끊김만 래치한다.
     if brake_hold and stopped:
-      self._brake_hold_until = now + 1.2
+      if self._brake_hold_since is None:
+        self._brake_hold_since = now
+      if now - self._brake_hold_since >= 0.8:
+        self._brake_hold_until = now + 1.2
+    else:
+      self._brake_hold_since = None
     if traffic_state == 1 and stopped:
       self._traffic_until = now + 1.2
-    effective_hold = brake_hold or now < self._brake_hold_until
+    effective_hold = now < self._brake_hold_until
     if stopped:
       if self._stopped_since is None:
         self._stopped_since = now
@@ -301,6 +310,12 @@ class ForestImageSaver(MochiSaver):
       expr = "hazard"
     elif now < self._start_until:
       expr = "start"
+    elif stopped_long and not gas and not (self._transient[0] and now < self._transient[1]):
+      # 1초 이상 서 있으면 정지 장면이 깜빡이·차선변경 미리보기보다
+      # 우선한다. 정지 중 깜빡이를 켰다고 신호대기/오토홀드 장면이
+      # 가려지면 정지 표시가 안 되는 것처럼 보인다. (비상등·출발·
+      # 인게이지/해제 전환 장면은 위에서 먼저 보여준다)
+      expr = "autohold" if effective_hold else "traffic"
     else:
       try:
         lp = ui_state.sm["lateralPlan"]
@@ -343,9 +358,10 @@ class ForestImageSaver(MochiSaver):
       if self._transient[0] and now < self._transient[1]:
         if mochi_expr in ("traffic", "autohold"):
           expr = self._transient[0]
-      elif stopped and not gas and (effective_hold or now < self._hold_until):
-        # 오토홀드 추정은 정지 중에만 쓴다. 출발 뒤에도 _hold_until이
-        # 남아 있으면 움직이는 중에 오토홀드 장면이 다시 끼어 보인다.
+      elif stopped and not gas and effective_hold:
+        # 오토홀드 장면은 실제 brakeHoldActive 신호가 확정된 경우에만
+        # 쓴다. 모찌의 브레이크 밟았다 떼기 추정(_hold_until)은 실제
+        # 홀드 없이도 autohold 장면을 끼워 넣어 정지 장면을 가렸다.
         expr = "autohold"
       elif stopped and not gas and now < self._traffic_until:
         # 정지신호 인식이 짧게 끊겨도 신호대기 장면을 유지한다.
@@ -355,9 +371,9 @@ class ForestImageSaver(MochiSaver):
         # 주행 장면이 그대로 남아 정지 표시가 안 되는 것처럼 보인다.
         # 1초 이상 서 있으면 신호대기 장면을 정지 장면으로 보여준다.
         expr = "traffic"
-      elif mochi_expr == "autohold" and (gas or not stopped):
-        # 모찌 로직이 이미 오토홀드로 정해 둔 경우에도, 가속 중이거나
-        # 움직이기 시작했으면 오토홀드 장면을 남기지 않는다.
+      elif mochi_expr == "autohold":
+        # 모찌 추정이 오토홀드로 정해 둔 경우에도, 실제 신호가
+        # 확정되지 않았으면 오토홀드 장면을 남기지 않는다.
         expr = "driving"
     final_expr = expr if expr is not None else mochi_expr
     if final_expr != prev_expr:
