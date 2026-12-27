@@ -31,8 +31,9 @@ BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 
 BIG_SERVICES = ['deviceState', 'pandaStates', 'wideRoadCameraState', 'selfdriveState', 'carControl', 'carrotMan']
 # C4 는 정차 판단(carState), 온보딩의 운전자 확인(driverMonitoringState, driverStateV2), 장착 각도 저장(liveCalibration)을
-# Python 이 한다.
-MICI_SERVICES = [*BIG_SERVICES, 'carState', 'driverMonitoringState', 'driverStateV2', 'liveCalibration']
+# Python 이 한다. 지브리 화면보호기의 장면 판정과 배지에는 lateralPlan·longitudinalPlan·carrotNavi도 필요하다.
+MICI_SERVICES = [*BIG_SERVICES, 'carState', 'driverMonitoringState', 'driverStateV2', 'liveCalibration',
+                 'lateralPlan', 'longitudinalPlan', 'carrotNavi']
 
 _active = False
 

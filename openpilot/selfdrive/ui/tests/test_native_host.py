@@ -167,7 +167,7 @@ def ui(monkeypatch):
   params = {'ExperimentalModeConfirmed': True}
   state = NS(started=True, has_longitudinal_control=True, sm={'selfdriveState': NS(experimentalMode=False)},
              params=NS(get_bool=params.get, put_bool=params.__setitem__))
-  road = NS(on=True, taps=0, bookmarks=0, showing=lambda: road.on)
+  road = NS(on=True, saver=False, taps=0, bookmarks=0, showing=lambda: road.on, saver_active=lambda: road.saver)
   road.tap = lambda: setattr(road, 'taps', road.taps + 1)
   road.save_position = lambda: None
   road.bookmark_callback = lambda: setattr(road, 'bookmarks', road.bookmarks + 1)
@@ -573,7 +573,8 @@ def test_c4_saves_the_mounting_angle_once_per_change(monkeypatch):
     updated, valid = {'liveCalibration': True}, {'liveCalibration': True}
 
   state = NS(sm=Messages(liveCalibration=calib), params=NS(put=lambda key, value: saved.append((key, value))))
-  application = NS(FontWeight=None, TextAlignment=None, TextAlignmentVertical=None, gui_app=NS(big_ui=lambda: big[0]))
+  application = NS(FontWeight=None, MouseEvent=None, MousePos=None, TextAlignment=None, TextAlignmentVertical=None,
+                   gui_app=NS(big_ui=lambda: big[0]))
   for name, module in {
     'pyray': NS(Rectangle=None), 'openpilot.cereal': NS(log=NS(LiveCalibrationData=NS(Status=status))),
     'openpilot.selfdrive.ui.ui_state': NS(ui_state=state), 'openpilot.system.ui.lib.application': application,
@@ -590,3 +591,31 @@ def test_c4_saves_the_mounting_angle_once_per_change(monkeypatch):
   calib.rpyCalib, big[0] = [0.0, -0.05, 0.05], True
   road.save_position()
   assert len(saved) == 1
+
+
+def test_c4_saver_active_updates_at_20hz_and_renders(monkeypatch):
+  drawn = []
+  saver = NS(enabled=True, active=True, updates=0)
+  saver.update = lambda: setattr(saver, 'updates', saver.updates + 1)
+  saver.render = drawn.append
+  state = NS(onroad_mochi=True, started=True, panda_type=0, ignition=False)
+  application = NS(FontWeight=None, MouseEvent=None, MousePos=None, TextAlignment=None, TextAlignmentVertical=None,
+                   gui_app=NS(big_ui=lambda: False, last_mouse_event=NS(left_down=False)))
+  for name, module in {
+    'pyray': NS(Rectangle=object, BLACK=object(), draw_rectangle_rec=lambda *args: None),
+    'openpilot.cereal': NS(log=NS(LiveCalibrationData=NS(Status=NS(calibrated=1)), PandaState=NS(PandaType=NS(unknown=0)))),
+    'openpilot.selfdrive.ui.ui_state': NS(ui_state=state),
+    'openpilot.system.ui.lib.application': application,
+    'openpilot.system.ui.widgets': NS(Widget=object),
+    'openpilot.system.ui.widgets.label': NS(gui_text_box=None),
+  }.items():
+    monkeypatch.setitem(sys.modules, name, module)
+  road = load('native_road_view').NativeRoadView()
+  road._forest_saver = saver
+  assert road.saver_active() and road.saver_active()
+  assert saver.updates == 1
+  rect = NS(x=0, width=536)
+  road._render(rect)
+  assert drawn == [rect]
+  saver.active = False
+  assert not road.saver_active()

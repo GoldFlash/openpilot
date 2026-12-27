@@ -163,7 +163,11 @@ class NativeHost:
     sys.exit(0)
 
   def _should_draw(self, layout) -> bool:
-    return self._state.started and self._device.awake and self._app.get_active_widget() is layout and self._road.showing()
+    # 지브리 화면보호기가 표시 중이면 화면을 raylib에 돌려준다. 터치로 잠깐 숨긴 동안에만
+    # 네이티브 주행 화면이 다시 그려지고, 10초 뒤 화면보호기가 돌아오면 다시 양보한다.
+    saver_active = getattr(self._road, 'saver_active', lambda: False)
+    return (self._state.started and self._device.awake and self._app.get_active_widget() is layout
+            and self._road.showing() and not saver_active())
 
   def _drive(self, layout, raylib):
     self._take_display(raylib)

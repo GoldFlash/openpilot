@@ -137,7 +137,8 @@ def test_an_exception_in_the_ui_reaches_the_native_host(monkeypatch, native):
 @pytest.mark.parametrize('big, expected', [
   (True, {'deviceState', 'pandaStates', 'wideRoadCameraState', 'selfdriveState', 'carControl', 'carrotMan'}),
   (False, {'deviceState', 'pandaStates', 'wideRoadCameraState', 'selfdriveState', 'carControl', 'carrotMan',
-           'carState', 'driverMonitoringState', 'driverStateV2', 'liveCalibration'}),
+           'carState', 'driverMonitoringState', 'driverStateV2', 'liveCalibration',
+           'lateralPlan', 'longitudinalPlan', 'carrotNavi'}),
 ])
 def test_native_subscriptions(device, monkeypatch, big, expected):
   tree = ast.parse((UI_DIR / 'ui_state.py').read_text(encoding='utf-8'))
