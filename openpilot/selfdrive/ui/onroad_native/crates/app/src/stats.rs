@@ -10,6 +10,10 @@ pub struct Stats {
     pub uneven: u64,
     /// 화면에 건 새 장면의 수와, 찍기 시작해서 걸기까지 걸린 시간
     scenes: u64,
+    /// 받은 카메라 장면의 수. 화면을 돌려줄 때 로그로 남겨 영상만 검은 경우를 가른다
+    pub camera_received: u64,
+    /// 깔 영상이 없어 검게 그린 장면의 수
+    pub video_none: u64,
     delay: Duration,
     total: Duration,
     longest: Duration,
@@ -54,5 +58,10 @@ mod tests {
         stats.shown(Duration::from_millis(30));
         stats.shown(Duration::from_millis(40));
         assert!((stats.delay_ms() - 35.0).abs() < 1e-3);
+        // 카메라 수신·영상 없음 카운터는 평균 계산에 섞이지 않는다.
+        stats.camera_received += 3;
+        stats.video_none += 1;
+        assert_eq!((stats.camera_received, stats.video_none), (3, 1));
+        assert!((stats.average_ms() - 6.0).abs() < 1e-3);
     }
 }

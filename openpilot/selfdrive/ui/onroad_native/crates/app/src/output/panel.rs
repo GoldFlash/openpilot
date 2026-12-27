@@ -13,7 +13,7 @@ use scene::{Fonts, Scene};
 
 use super::Video;
 use crate::Failure;
-use crate::app::{Follow, Options, Present};
+use crate::app::{Follow, Options};
 use crate::record::Capture;
 
 /// GPU 가 이만큼 잇달아 제때 끝내지 못하면 멈춘 것으로 본다. 한 번에 0.1초까지 기다린다.
@@ -44,9 +44,12 @@ impl Panel {
         correction: Option<color::Correction>,
     ) -> Result<Self, Failure> {
         // 카메라 평면에는 감마를 걸 수 없어 지금 디자인의 색이 나오지 않는다.
-        if options.present == Present::Planes {
-            eprintln!("carrot_onroad: 카메라 평면은 아직 쓰지 않습니다. 한 장에 모두 그립니다.");
-        }
+        // 그래서 present 값과 상관없이 지금은 늘 합성(한 장에 모두 그리기)이다.
+        // CARROT_UI_PRESENT=plane|composite 시험으로 달라지는 것은 이 로그뿐이다.
+        eprintln!(
+            "carrot_onroad: present={:?} 실제 표시=composite (카메라 텍스처를 한 장에 합성)",
+            options.present
+        );
         // SAFETY: 파이썬이 부르는 동안 열어 둔 fd 이다. `Screen`은 복제해서 쓴다.
         let drm = unsafe { BorrowedFd::borrow_raw(drm_fd) };
         // 카메라 장면이 올 때는 주행 모델이 GPU 를 쓰는 중이라, 차례를 기다리면 모델이 끝난 뒤에야 나간다.
@@ -84,8 +87,10 @@ impl Panel {
     pub fn release(&mut self) -> Result<(), Failure> {
         self.touch = None;
         self.record(None);
-        // 쉬는 동안 카메라 버퍼가 바뀔 수 있다.
+        // 쉬는 동안 카메라 버퍼가 바뀔 수 있다. 텍스처 캐시까지 버려 다시 쥘 때
+        // 새 버퍼로 다시 만들게 한다. 남겨 두면 옛 버퍼를 비춰 검게 나올 수 있다.
         self.camera = gles::Video::None;
+        self.screen.forget_camera().map_err(|error| Failure::Gpu.because(error))?;
         self.screen.release().map_err(|error| Failure::Display.because(error))
     }
 

@@ -138,6 +138,15 @@ impl Eyes {
         self.shown = None;
     }
 
+    /// 쉬는 동안 쌓인 장면을 버려 연결이 식지 않게 한다. 지브리 화면보호기가 오래 떠 있으면
+    /// 그동안 아무도 받지 않아, 다시 그릴 때 연결이 끊긴 채로 남아 영상이 검게 나올 수 있다.
+    /// 받은 장면은 버리므로 깔린 영상 표시는 그대로 둔다.
+    pub fn drain(&mut self, now: &UiSnapshot, device: Device) {
+        let shown = self.shown;
+        let _ = self.look(now, device, Duration::ZERO);
+        self.shown = shown;
+    }
+
     /// [`look`](Self::look)의 결과를 그리는 쪽에 넘기는 모양으로.
     pub fn video(shown: Option<Eye>, frame: Option<CameraFrame<'_>>) -> Video<'_> {
         match (shown, frame) {
