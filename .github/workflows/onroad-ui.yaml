@@ -82,10 +82,10 @@ jobs:
           name: onroad-native-aarch64
           path: ${{ runner.temp }}/rust/out/onroad_native
           if-no-files-found: error
-  - name: Check the prebuilt library matches the source
-      if: matrix.arch == 'aarch64'
-      working-directory: ${{ env.WORKSPACE }}
-      run: python3 tools/input_hash.py check prebuilt/aarch64
+      - name: Check the prebuilt library matches the source
+        if: matrix.arch == 'aarch64'
+        working-directory: ${{ env.WORKSPACE }}
+        run: python3 tools/input_hash.py check prebuilt/aarch64
 
   python:
     runs-on: ubuntu-24.04
