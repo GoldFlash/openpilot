@@ -136,6 +136,7 @@ class NativeHost:
     self._road, self._device, self._state = NativeRoadView.current, device, ui_state
     raylib = self._app.render()
     while True:
+      self._maybe_return_to_road(layout)
       if self._should_draw(layout):
         yield from self._drive(layout, raylib)
       rendered = next(raylib, None)
@@ -143,6 +144,35 @@ class NativeHost:
         return
       self._subscribe_for_driver_camera()
       yield rendered
+
+  def _update_saver(self) -> bool:
+    # 장면 판정은 화면 위치와 분리해 항상 돌린다. 홈·설정에 있어도 멈추지 않는다.
+    update = getattr(self._road, 'update_saver', None)
+    if update is not None:
+      return bool(update())
+    return bool(getattr(self._road, 'saver_active', lambda: False)())
+
+  def _maybe_return_to_road(self, layout) -> None:
+    """지브리 숨김이 끝났는데 홈에 있으면 주행 화면으로 되돌린다.
+
+    설정·대화상자가 위에 있으면 건드리지 않는다. 복귀 대기는 유효 시간이 있어
+    오래 머문 뒤 닫았을 때 갑자기 스크롤이 튀지 않는다.
+    """
+    self._update_saver()
+    pending = getattr(self._road, 'return_to_road_pending', None)
+    if pending is None or not pending():
+      return
+    if not self._state.started or self._app.get_active_widget() is not layout:
+      return
+    clear = getattr(self._road, 'clear_return_to_road', None)
+    if clear is not None:
+      clear()
+    if self._road.showing():
+      return  # 이미 주행 화면이다
+    show_road = getattr(layout, 'show_road', None)
+    if show_road is not None:
+      cloudlog.info('onroad renderer: Ghibli hide ended, returning to the road view')
+      show_road()
 
   def close(self) -> None:
     self._stop('closing')
@@ -162,12 +192,26 @@ class NativeHost:
     self.close()
     sys.exit(0)
 
+  def _draw_block_reason(self, layout) -> str | None:
+    # 지브리 판정을 먼저, 조건 없이 돌린다. 예전에는 앞 조건이 거짓이면 단락 평가로
+    # 판정 자체가 멈춰 홈에 머무는 동안 장면이 갱신되지 않았다.
+    saver_showing = self._update_saver()
+    if not self._state.started:
+      return 'not started'
+    if not self._device.awake:
+      return 'device asleep'
+    if self._app.get_active_widget() is not layout:
+      return 'settings or dialog on top'
+    if not self._road.showing():
+      return 'road view not showing'
+    if saver_showing:
+      # 지브리가 표시 중이면 화면을 raylib에 돌려준다. 터치로 잠깐 숨긴 동안에만
+      # 네이티브 주행 화면이 다시 그려지고, 10초 뒤 화면보호기가 돌아오면 다시 양보한다.
+      return 'Ghibli screensaver showing'
+    return None
+
   def _should_draw(self, layout) -> bool:
-    # 지브리 화면보호기가 표시 중이면 화면을 raylib에 돌려준다. 터치로 잠깐 숨긴 동안에만
-    # 네이티브 주행 화면이 다시 그려지고, 10초 뒤 화면보호기가 돌아오면 다시 양보한다.
-    saver_active = getattr(self._road, 'saver_active', lambda: False)
-    return (self._state.started and self._device.awake and self._app.get_active_widget() is layout
-            and self._road.showing() and not saver_active())
+    return self._draw_block_reason(layout) is None
 
   def _drive(self, layout, raylib):
     self._take_display(raylib)
@@ -193,7 +237,7 @@ class NativeHost:
         log_at += LOG_EVERY
         self._log_stats()
       yield False
-    self._return_display()
+    self._return_display(self._draw_block_reason(layout) or 'unknown')
 
   def _take_display(self, raylib) -> None:
     recording = self._app.is_recording()
@@ -206,10 +250,12 @@ class NativeHost:
     result = self._functions['start'](self._handle, self._drm_fd)
     if result != 0:
       self._fail(f'start failed ({result})')
+    cloudlog.info('onroad renderer: native drawing (Ghibli hidden or off)')
     if recording:
       self._recorder.start_recording()
 
-  def _return_display(self) -> None:
+  def _return_display(self, reason: str = 'unknown') -> None:
+    cloudlog.info(f'onroad renderer: returning display to raylib ({reason})')
     self._log_stats()
     recording = self._recorder.is_recording()
     self._recorder.stop_recording()
@@ -234,6 +280,7 @@ class NativeHost:
     elif kind == EventKind.CARROT_WEB:
       self._app.push_widget(CarrotWebDialog())
     elif kind == EventKind.TOUCHED:
+      cloudlog.info('onroad renderer: native touch event')
       self._road.tap()
     elif kind == EventKind.EXPERIMENTAL:
       _toggle_experimental_mode()

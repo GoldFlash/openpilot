@@ -9,6 +9,7 @@
 """
 import base64
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -22,9 +23,60 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 # 그림은 GitHub 텍스트 푸시 제약 때문에 base64(.jpg.b64)로 두고,
-# 처음 쓸 때 /tmp에 풀어 gui_app.texture로 불러온다.
+# 처음 쓸 때 캐시에 풀어 gui_app.texture로 불러온다.
 _ASSET_DIR = Path(__file__).resolve().parents[3] / "assets" / "forest"
-_CACHE_DIR = Path("/tmp/forest-saver-assets")
+
+
+def _resolve_cache_dir() -> Path:
+  # /tmp 캐시는 재부팅하면 사라져 부팅 직후 첫 주행에서 통통 모션 자산이 늦게 준비됐다.
+  # 콤마에서는 /data 아래에 남겨 다음 부팅부터 바로 쓰게 하고, 쓸 수 없으면 /tmp로 물러난다.
+  # 원본(.b64)이 캐시보다 새로우면 다시 만들므로 그림이 바뀌어도 옛 캐시를 쓰지 않는다.
+  override = os.environ.get("FOREST_SAVER_CACHE_DIR")
+  candidates = [Path(override)] if override else [Path("/data/forest-saver-assets"), Path("/tmp/forest-saver-assets")]
+  for candidate in candidates:
+    try:
+      candidate.mkdir(parents=True, exist_ok=True)
+      if os.access(candidate, os.W_OK):
+        return candidate
+    except OSError:
+      continue
+  return Path("/tmp/forest-saver-assets")
+
+
+_CACHE_DIR = _resolve_cache_dir()
+HIDE_S = 10.0  # 터치로 지브리를 숨기는 시간
+
+
+def _log(message: str) -> None:
+  print(f'forest saver: {message}')
+  try:
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.info(f'forest saver: {message}')
+  except Exception:
+    pass
+
+
+def _fresh(path: Path, source: Path) -> bool:
+  """캐시가 있고 원본보다 오래되지 않았는지. 원본이 없으면 캐시 존재만 본다."""
+  try:
+    if not path.exists() or path.stat().st_size == 0:
+      return False
+    return not source.exists() or path.stat().st_mtime >= source.stat().st_mtime
+  except OSError:
+    return False
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+  # 중간에 전원이 끊겨도 반쪽 파일이 완성본으로 보이지 않게 임시 파일에서 옮긴다.
+  partial = path.with_name(path.name + ".partial")
+  partial.write_bytes(data)
+  os.replace(partial, path)
+
+
+def _save_atomic(image, path: Path) -> None:
+  partial = path.with_name(path.name + ".partial")
+  image.save(partial, format="PNG")
+  os.replace(partial, path)
 
 SCENE_FILES = {
   "driving": "forest/scene-driving.jpg",
@@ -78,17 +130,28 @@ class ForestImageSaver(MochiSaver):
     self._traffic_state = 0  # 신호등 배지 마지막 상태 (배지 깜빡임 방지)
     self._traffic_state_until = 0.0
     self._hidden_until = 0.0  # 터치로 잠깐 숨긴 뒤 다시 뜨는 시각
+    self._hide_started_at = 0.0  # 마지막으로 숨긴 시각 (네이티브 탭 가드용)
     self._walk_textures = None  # (rect 크기, 배경판 텍스처, 스프라이트 텍스처들)
     self._stopped_since = None  # 정지 시작 시각 (정지 장면 폴백용)
     # 장면 그림 PNG 변환을 미리 해 둔다 (처음 장면이 바뀔 때 멈칫 방지)
     threading.Thread(target=self._preconvert, daemon=True).start()
+
+  @property
+  def hidden_until(self) -> float:
+    return self._hidden_until
+
+  @property
+  def hide_started_at(self) -> float:
+    return self._hide_started_at
 
   def handle_mouse_event(self, ev) -> None:
     # 지브리 화면을 터치하면 주행 화면을 잠깐(10초) 보여주고 다시 돌아온다.
     # 모찌 기본 동작(터치하면 이번 운전 내내 안 뜸)이면 한 번 잘못 눌러도
     # 주행 중 내내 아무 장면도 안 나와 고장으로 보인다.
     if self.active and ev.left_pressed:
-      self._hidden_until = time.monotonic() + 10.0
+      self._hide_started_at = time.monotonic()
+      self._hidden_until = self._hide_started_at + HIDE_S
+      _log(f'hidden by touch for {HIDE_S:.0f}s')
     super().handle_mouse_event(ev)
 
   def update(self) -> None:
@@ -102,20 +165,33 @@ class ForestImageSaver(MochiSaver):
       self._auto_started = True
 
   def _preconvert(self) -> None:
-    for scene in SCENE_FILES.values():
+    # 변환이 UI 프레임을 밀지 않게 이 스레드만 우선순위를 낮춘다 (리눅스에서는 스레드 단위).
+    try:
+      os.nice(10)
+    except (AttributeError, OSError):
+      pass
+    started = time.monotonic()
+    # 통통 모션 자산을 가장 먼저 만든다. 예전에는 장면 15장을 다 바꾼 뒤에야 만들어
+    # 부팅 직후 첫 주행 장면에서는 정적 그림만 나왔다.
+    self._make_walk_assets()
+    _log(f'walk assets ready in {time.monotonic() - started:.1f}s (cache {_CACHE_DIR})')
+    # 주행 장면을 먼저, 나머지는 그 뒤에 바꾼다.
+    scenes = sorted(SCENE_FILES.values(), key=lambda scene: scene != SCENE_FILES["driving"])
+    for scene in scenes:
       try:
         name = scene.split("/")[-1]
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        source = _ASSET_DIR / (name + ".b64")
         jpg = _CACHE_DIR / name
-        if not jpg.exists() or jpg.stat().st_size == 0:
-          jpg.write_bytes(base64.b64decode((_ASSET_DIR / (name + ".b64")).read_bytes()))
+        if not _fresh(jpg, source):
+          _write_atomic(jpg, base64.b64decode(source.read_bytes()))
         png = jpg.with_suffix(".png")
-        if not png.exists() or png.stat().st_size == 0:
+        if not _fresh(png, source):
           from PIL import Image
-          Image.open(jpg).convert("RGB").save(png)
+          _save_atomic(Image.open(jpg).convert("RGB"), png)
       except Exception:
         pass
-    self._make_walk_assets()
+    _log(f'scene assets ready in {time.monotonic() - started:.1f}s')
 
   def _walk_asset_paths(self):
     plate = _CACHE_DIR / f"scene-driving-{WALK_ASSET_VERSION}-plate.png"
@@ -128,16 +204,17 @@ class ForestImageSaver(MochiSaver):
 
     배경판은 세 마리 자리를 오른쪽 숲·산 텍스처로 덮어 어둡게 깔고
     벤치 상판을 다시 그린다. 스프라이트는 타원형으로 오려 가장자리를
-    흐리게 한 RGBA PNG다. 결과는 /tmp 캐시에 두고 다음부터 재사용한다.
+    흐리게 한 RGBA PNG다. 결과는 캐시에 두고 다음부터 재사용한다.
     """
     try:
       plate_path, sprite_paths = self._walk_asset_paths()
-      if all(q.exists() and q.stat().st_size > 0 for q in [plate_path, *sprite_paths]):
+      source = _ASSET_DIR / "scene-driving.jpg.b64"
+      if all(_fresh(q, source) for q in [plate_path, *sprite_paths]):
         return
       _CACHE_DIR.mkdir(parents=True, exist_ok=True)
       jpg = _CACHE_DIR / "scene-driving.jpg"
-      if not jpg.exists() or jpg.stat().st_size == 0:
-        jpg.write_bytes(base64.b64decode((_ASSET_DIR / "scene-driving.jpg.b64").read_bytes()))
+      if not _fresh(jpg, source):
+        _write_atomic(jpg, base64.b64decode(source.read_bytes()))
       import numpy as np
       from PIL import Image, ImageDraw, ImageFilter
       src = Image.open(jpg).convert("RGB")
@@ -158,7 +235,7 @@ class ForestImageSaver(MochiSaver):
       bench = ImageDraw.Draw(plate, "RGBA")
       bench.rectangle([0.115 * w, 0.672 * h, 0.595 * w, 0.698 * h], fill=(66, 46, 30, 235))
       bench.rectangle([0.115 * w, 0.672 * h, 0.595 * w, 0.679 * h], fill=(104, 76, 48, 235))
-      plate.save(plate_path)
+      _save_atomic(plate, plate_path)
       for (x0, y0, x1, y1), sprite_path in zip(WALK_BOXES, sprite_paths):
         box = (int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h))
         sprite = src.crop(box).convert("RGBA")
@@ -166,7 +243,7 @@ class ForestImageSaver(MochiSaver):
         ImageDraw.Draw(alpha).ellipse(
           [2, 2, sprite.size[0] - 3, sprite.size[1] - 3], fill=255)
         sprite.putalpha(alpha.filter(ImageFilter.GaussianBlur(5)))
-        sprite.save(sprite_path)
+        _save_atomic(sprite, sprite_path)
     except Exception:
       pass
 
@@ -174,15 +251,16 @@ class ForestImageSaver(MochiSaver):
     if expr not in self._textures:
       name = SCENE_FILES.get(expr, SCENE_FILES["driving"]).split("/")[-1]
       _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+      source = _ASSET_DIR / (name + ".b64")
       jpg = _CACHE_DIR / name
-      if not jpg.exists() or jpg.stat().st_size == 0:
-        jpg.write_bytes(base64.b64decode((_ASSET_DIR / (name + ".b64")).read_bytes()))
+      if not _fresh(jpg, source):
+        _write_atomic(jpg, base64.b64decode(source.read_bytes()))
       # 콤마 raylib는 JPG를 읽지 못한다(Data format not supported).
       # PIL로 PNG로 바꿔 캐시한 뒤 텍스처로 불러온다.
       png = jpg.with_suffix(".png")
-      if not png.exists() or png.stat().st_size == 0:
+      if not _fresh(png, source):
         from PIL import Image
-        Image.open(jpg).convert("RGB").save(png)
+        _save_atomic(Image.open(jpg).convert("RGB"), png)
       self._textures[expr] = gui_app.texture(str(png), w, h, keep_aspect_ratio=False)
     return self._textures[expr]
 
@@ -397,7 +475,7 @@ class ForestImageSaver(MochiSaver):
     """
     try:
       plate_path, sprite_paths = self._walk_asset_paths()
-      if not all(q.exists() and q.stat().st_size > 0 for q in [plate_path, *sprite_paths]):
+      if not all(_fresh(q, _ASSET_DIR / "scene-driving.jpg.b64") for q in [plate_path, *sprite_paths]):
         return False
       size = (int(rect.width), int(rect.height))
       if self._walk_textures is None or self._walk_textures[0] != size:

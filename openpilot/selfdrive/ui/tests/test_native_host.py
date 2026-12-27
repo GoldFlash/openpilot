@@ -167,11 +167,16 @@ def ui(monkeypatch):
   params = {'ExperimentalModeConfirmed': True}
   state = NS(started=True, has_longitudinal_control=True, sm={'selfdriveState': NS(experimentalMode=False)},
              params=NS(get_bool=params.get, put_bool=params.__setitem__))
-  road = NS(on=True, saver=False, taps=0, bookmarks=0, showing=lambda: road.on, saver_active=lambda: road.saver)
+  road = NS(on=True, saver=False, taps=0, bookmarks=0, saver_updates=0, return_pending=False, showing=lambda: road.on)
+  road.update_saver = lambda: (setattr(road, 'saver_updates', road.saver_updates + 1), road.saver)[1]
+  road.saver_active = road.update_saver
+  road.return_to_road_pending = lambda: road.return_pending
+  road.clear_return_to_road = lambda: setattr(road, 'return_pending', False)
   road.tap = lambda: setattr(road, 'taps', road.taps + 1)
   road.save_position = lambda: None
   road.bookmark_callback = lambda: setattr(road, 'bookmarks', road.bookmarks + 1)
-  layout = NS(ticks=0, settings=[])
+  layout = NS(ticks=0, settings=[], shown_road=0)
+  layout.show_road = lambda: (setattr(layout, 'shown_road', layout.shown_road + 1), setattr(road, 'on', True))
   layout.update_without_render = lambda: setattr(layout, 'ticks', layout.ticks + 1)
   layout.open_settings_from_road = lambda toggles: (layout.settings.append(toggles), setattr(road, 'on', False))
   app.stack.append(layout)
@@ -430,7 +435,8 @@ def test_the_drawing_record_is_logged_while_driving(ui, monkeypatch):
   frames = ui.host().frames(ui.layout)
   next(frames)
   next(frames)
-  assert len(lines) == 2 and 'uneven=0' in lines[0]
+  stats = [line for line in lines if 'frames=' in line]
+  assert len(stats) == 2 and 'uneven=0' in stats[0]
 
 
 def test_driver_camera_subscribes_once_when_opened(ui, monkeypatch):
@@ -619,3 +625,97 @@ def test_c4_saver_active_updates_at_20hz_and_renders(monkeypatch):
   assert drawn == [rect]
   saver.active = False
   assert not road.saver_active()
+
+
+def test_saver_updates_even_when_road_is_not_showing(ui):
+  # 홈에 있어 road.showing()이 거짓이어도 장면 판정은 계속 돌아야 한다.
+  ui.road.on = False
+  frames = ui.host().frames(ui.layout)
+  assert next(frames) is True
+  assert ui.road.saver_updates > 0
+  # 설정·대화상자가 위에 있어도 마찬가지다.
+  ui.app.push_widget('settings')
+  before = ui.road.saver_updates
+  assert next(frames) is True
+  assert ui.road.saver_updates > before
+  # 주행 중이 아니어도 판정은 돌고, 네이티브는 화면을 잡지 않는다.
+  ui.app.stack.pop()
+  ui.state.started = False
+  before = ui.road.saver_updates
+  assert next(frames) is True
+  assert ui.road.saver_updates > before
+  assert 'start 7' not in ui.calls
+
+
+def test_hide_end_returns_from_home_to_road(ui):
+  ui.road.on = False  # 홈에 있다
+  ui.road.saver = True  # 숨김이 끝나 지브리가 돌아왔다
+  ui.road.return_pending = True
+  frames = ui.host().frames(ui.layout)
+  assert next(frames) is True  # 지브리가 raylib으로 그려진다
+  assert ui.layout.shown_road == 1
+  assert not ui.road.return_pending
+  assert 'start 7' not in ui.calls  # 지브리 표시 중에는 네이티브가 잡지 않는다
+
+
+def test_hide_end_does_not_interrupt_settings(ui):
+  ui.road.on = False
+  ui.road.saver = True
+  ui.road.return_pending = True
+  ui.app.push_widget('settings')
+  frames = ui.host().frames(ui.layout)
+  assert next(frames) is True
+  assert ui.layout.shown_road == 0
+  assert ui.road.return_pending  # 설정을 닫으면 그때 복귀한다
+  ui.app.stack.pop()
+  assert next(frames) is True
+  assert ui.layout.shown_road == 1
+
+
+def _c4_road(monkeypatch, saver):
+  state = NS(onroad_mochi=True, started=True, panda_type=0, ignition=False)
+  application = NS(FontWeight=None, MouseEvent=None, MousePos=None, TextAlignment=None, TextAlignmentVertical=None,
+                   gui_app=NS(big_ui=lambda: False, last_mouse_event=NS(left_down=False)))
+  for name, module in {
+    'pyray': NS(Rectangle=object, BLACK=object(), draw_rectangle_rec=lambda *args: None),
+    'openpilot.cereal': NS(log=NS(LiveCalibrationData=NS(Status=NS(calibrated=1)), PandaState=NS(PandaType=NS(unknown=0)))),
+    'openpilot.selfdrive.ui.ui_state': NS(ui_state=state),
+    'openpilot.system.ui.lib.application': application,
+    'openpilot.system.ui.widgets': NS(Widget=object),
+    'openpilot.system.ui.widgets.label': NS(gui_text_box=None),
+  }.items():
+    monkeypatch.setitem(sys.modules, name, module)
+  module = load('native_road_view')
+  monkeypatch.setattr(module, '_log', lambda message: None)
+  road = module.NativeRoadView()
+  road._forest_saver = saver
+  road._saver_failed = False
+  return road
+
+
+def test_native_tap_right_after_hide_does_not_go_home(monkeypatch):
+  saver = NS(enabled=True, active=False, hidden_until=time.monotonic() + 10, hide_started_at=time.monotonic())
+  saver.update = lambda: None
+  road = _c4_road(monkeypatch, saver)
+  clicks = []
+  road._click_callback = lambda: clicks.append(1)
+  road.tap()
+  assert not clicks  # 숨긴 직후 탭은 홈으로 가지 않는다
+  saver.hide_started_at = time.monotonic() - 2  # 가드가 지난 뒤의 탭은 기존처럼 홈으로 간다
+  road.tap()
+  assert clicks == [1]
+
+
+def test_saver_hide_end_marks_return_to_road(monkeypatch):
+  saver = NS(enabled=True, active=False, hidden_until=time.monotonic() + 10, hide_started_at=time.monotonic())
+  saver.update = lambda: None
+  road = _c4_road(monkeypatch, saver)
+  assert not road.update_saver()  # 숨김 구간: 네이티브가 그린다
+  assert not road.return_to_road_pending()
+  saver.active = True  # 숨김이 끝나 지브리가 돌아왔다
+  saver.hidden_until = 0.0
+  road._saver_next_update = 0.0
+  assert road.update_saver()
+  assert road.return_to_road_pending()
+  road.clear_return_to_road()
+  assert not road.return_to_road_pending()

@@ -159,6 +159,12 @@ class MiciMainLayout(Scroller):
   def open_settings_from_road(self, toggles: bool):
     gui_app.push_widget(self._settings_layout)
 
+  def show_road(self):
+    # 지브리 숨김이 끝났을 때 네이티브 호스트가 부른다. 설정·대화상자가 위에 있으면
+    # 호스트가 부르지 않으므로 여기서는 스크롤만 되돌린다.
+    if ui_state.started:
+      self._scroll_to(self._onroad_layout)
+
   def _handle_transitions(self):
     # Don't pop if onboarding
     if gui_app.widget_in_stack(self._onboarding_window):
