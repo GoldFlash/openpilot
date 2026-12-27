@@ -110,8 +110,12 @@ class NativeHost:
     device = DEVICE.get(HARDWARE.get_device_type(), 0)
     self._recorder = Recorder(library, device, lambda fd: self._functions['record'](self._handle, fd))
 
+    present = _option('CARROT_UI_PRESENT', PRESENT)
+    # 네이티브는 아직 카메라 plane을 쓰지 않아 present 값과 상관없이 합성으로 그린다.
+    # 시험 때 어떤 값을 줬는지 로그에 남겨, 실제 표시 방식 로그와 맞춰 볼 수 있게 한다.
+    cloudlog.info(f'onroad renderer: CARROT_UI_PRESENT={os.environ.get("CARROT_UI_PRESENT", "auto")} ({present})')
     config = Config(ctypes.sizeof(Config), device,
-                    _option('CARROT_UI_PRESENT', PRESENT), _option('CARROT_UI_RASTER', RASTER),
+                    present, _option('CARROT_UI_RASTER', RASTER),
                     _option('CARROT_UI_FOLLOW', FOLLOW), os.fsencode(ROOT / WORKSPACE / 'assets'), multilang.language.encode())
     result = self._functions['create'](ctypes.byref(config), ctypes.byref(self._handle))
     if result != 0 or not self._handle:

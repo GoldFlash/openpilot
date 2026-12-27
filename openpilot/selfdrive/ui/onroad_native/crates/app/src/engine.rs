@@ -163,6 +163,12 @@ impl<'a> Display<'a> {
 
     /// 화면을 돌려준다. 카메라 연결은 [`rest`](Self::rest)가 주행이 끝난 것을 보고 놓는다.
     fn release(&mut self) -> Result<(), Failure> {
+        // 영상만 검은 경우를 가르기 위한 기록. 받은 장면이 없으면 연결 쪽,
+        // 받았는데도 검으면 텍스처·표시 쪽이다.
+        eprintln!(
+            "carrot_onroad: 화면 반환 camera_received={} video_none={} frames={}",
+            self.stats.camera_received, self.stats.video_none, self.stats.frames
+        );
         self.easel.screen.forget_touch();
         if let Some(eyes) = &mut self.eyes {
             eyes.close();
@@ -174,6 +180,13 @@ impl<'a> Display<'a> {
     /// 쉬는 동안의 한 바퀴.
     fn rest(&mut self, now: &UiSnapshot) -> Result<(), Failure> {
         self.easel.screen.rest(now);
+        // 지브리 화면보호기가 떠 있는 동안에도 카메라 장면을 받아 버린다. 오래 안 받으면
+        // 연결이 식어, 터치로 네이티브 화면이 돌아왔을 때 HUD만 나오고 영상은 검게 남는다.
+        if now.drive.started {
+            if let Some(eyes) = &mut self.eyes {
+                eyes.drain(now, self.easel.screen.device());
+            }
+        }
         // 연결할 때마다 msgq 의 구독 자리를 하나씩 쓰므로 주행 중에는 두고 다시 쓴다.
         if !now.drive.started && self.eyes.take().is_some() {
             self.easel.output.forget_camera()?;
@@ -186,9 +199,13 @@ impl<'a> Display<'a> {
         let by_camera = self.follow == Follow::Camera;
         let eyes = self.eyes.get_or_insert_with(Eyes::open);
         let (mut spent, mut ready) = (Duration::ZERO, None);
-        let wait = if at_once {
+        // 화면을 다시 쥔 뒤 첫 장은 카메라 장면이 올 때까지 기다린다. 기다리지 않으면
+        // 깔 영상이 없어(Video::None) HUD만 있는 검은 화면이 먼저 나가고, 받는 타이밍이
+        // 계속 어긋나면 숨김 구간 내내 검게 남는다.
+        let first = self.last.is_none();
+        let wait = if at_once && !first {
             Duration::ZERO
-        } else if by_camera && eyes.linked() {
+        } else if by_camera && eyes.linked() && !first {
             // 다음 장면은 늘 50 ms 뒤에 찍힌다. 그 장면에 맞춰 미리 만들어 두고, 오면 영상만 깔아 바로 내보낸다.
             if let Some(last) = self.last {
                 let left = (last.at + CAMERA_PERIOD - LEAD).saturating_duration_since(Instant::now());
@@ -203,8 +220,9 @@ impl<'a> Display<'a> {
             feed::TIMEOUT
         } else {
             // 카메라가 없어도 모델을 따라 계속 그려 경고가 멈추지 않게 한다.
+            // 첫 장만은 영상 없이 나가지 않도록 카메라를 기다린다.
             feed.follow(feed::TIMEOUT);
-            Duration::ZERO
+            if first { feed::TIMEOUT } else { Duration::ZERO }
         };
         let (shown, frame) = eyes.look(feed.last(), self.easel.screen.device(), wait);
         // 기다리는 사이 화면을 달라고 했으면 한 장 더 그리지 않고 돌려준다.
@@ -233,6 +251,12 @@ impl<'a> Display<'a> {
             if let Some(before) = self.last.replace(seen).filter(|before| before.eye == eye) {
                 self.stats.dropped += u64::from(seen.id.saturating_sub(before.id.saturating_add(1)));
             }
+        }
+        if frame.is_some() {
+            self.stats.camera_received += 1;
+        }
+        if shown.is_none() {
+            self.stats.video_none += 1;
         }
         let Easel { library, screen, scene, output } = &mut self.easel;
         output.paint(scene, &library.fonts, Eyes::video(shown, frame))?;
