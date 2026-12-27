@@ -46,10 +46,7 @@ impl Panel {
         // 카메라 평면에는 감마를 걸 수 없어 지금 디자인의 색이 나오지 않는다.
         // 그래서 present 값과 상관없이 지금은 늘 합성(한 장에 모두 그리기)이다.
         // CARROT_UI_PRESENT=plane|composite 시험으로 달라지는 것은 이 로그뿐이다.
-        eprintln!(
-            "carrot_onroad: present={:?} 실제 표시=composite (카메라 텍스처를 한 장에 합성)",
-            options.present
-        );
+        eprintln!("carrot_onroad: present={:?} 실제 표시=composite (카메라 텍스처를 한 장에 합성)", options.present);
         // SAFETY: 파이썬이 부르는 동안 열어 둔 fd 이다. `Screen`은 복제해서 쓴다.
         let drm = unsafe { BorrowedFd::borrow_raw(drm_fd) };
         // 카메라 장면이 올 때는 주행 모델이 GPU 를 쓰는 중이라, 차례를 기다리면 모델이 끝난 뒤에야 나간다.
