@@ -167,7 +167,7 @@ impl<'a> Display<'a> {
         // 받았는데도 검으면 텍스처·표시 쪽이다.
         eprintln!(
             "carrot_onroad: 화면 반환 camera_received={} video_none={} frames={}",
-            self.stats.camera_received, self.stats.video_none, self.stats.frames
+            self.stats.camera_received, self.stats.video_none, self.stats.frames,
         );
         self.easel.screen.forget_touch();
         if let Some(eyes) = &mut self.eyes {
@@ -221,7 +221,11 @@ impl<'a> Display<'a> {
             // 카메라가 없어도 모델을 따라 계속 그려 경고가 멈추지 않게 한다.
             // 첫 장만은 영상 없이 나가지 않도록 카메라를 기다린다.
             feed.follow(feed::TIMEOUT);
-            if first { feed::TIMEOUT } else { Duration::ZERO }
+            if first {
+                feed::TIMEOUT
+            } else {
+                Duration::ZERO
+            }
         };
         let (shown, frame) = eyes.look(feed.last(), self.easel.screen.device(), wait);
         // 기다리는 사이 화면을 달라고 했으면 한 장 더 그리지 않고 돌려준다.
