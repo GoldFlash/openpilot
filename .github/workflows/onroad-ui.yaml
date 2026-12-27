@@ -76,13 +76,16 @@ jobs:
           cp target/release/libcarrot_onroad.so "$RUNNER_TEMP/rust/out/onroad_native/"
           python3 tools/input_hash.py write "$RUNNER_TEMP/rust/out/onroad_native"
           python3 tools/input_hash.py check "$RUNNER_TEMP/rust/out/onroad_native"
-          python3 tools/input_hash.py check prebuilt/aarch64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.arch == 'aarch64'
         with:
           name: onroad-native-aarch64
           path: ${{ runner.temp }}/rust/out/onroad_native
           if-no-files-found: error
+          - name: Check the prebuilt library matches the source
+          if: matrix.arch == 'aarch64'
+          working-directory: ${{ env.WORKSPACE }}
+          run: python3 tools/input_hash.py check prebuilt/aarch64
 
   python:
     runs-on: ubuntu-24.04
