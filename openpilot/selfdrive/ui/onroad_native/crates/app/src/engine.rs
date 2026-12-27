@@ -182,9 +182,8 @@ impl<'a> Display<'a> {
         self.easel.screen.rest(now);
         // 지브리 화면보호기가 떠 있는 동안에도 카메라 장면을 받아 버린다. 오래 안 받으면
         // 연결이 식어, 터치로 네이티브 화면이 돌아왔을 때 HUD만 나오고 영상은 검게 남는다.
-        match (&mut self.eyes, now.drive.started) {
-            (Some(eyes), true) => eyes.drain(now, self.easel.screen.device()),
-            _ => {}
+        if let (Some(eyes), true) = (&mut self.eyes, now.drive.started) {
+            eyes.drain(now, self.easel.screen.device());
         }
         // 연결할 때마다 msgq 의 구독 자리를 하나씩 쓰므로 주행 중에는 두고 다시 쓴다.
         if !now.drive.started && self.eyes.take().is_some() {
