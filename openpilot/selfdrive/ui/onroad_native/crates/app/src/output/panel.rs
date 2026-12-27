@@ -13,7 +13,7 @@ use scene::{Fonts, Scene};
 
 use super::Video;
 use crate::Failure;
-use crate::app::{Follow, Options, Present};
+use crate::app::{Follow, Options};
 use crate::record::Capture;
 
 /// GPU 가 이만큼 잇달아 제때 끝내지 못하면 멈춘 것으로 본다. 한 번에 0.1초까지 기다린다.
