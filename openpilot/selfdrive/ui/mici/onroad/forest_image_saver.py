@@ -589,8 +589,8 @@ class ForestImageSaver(MochiSaver):
       self._draw_flash_border(rect, t, (255, 150, 40))
       self._draw_sparkles(rect, t)
     elif expr == "traffic":
-      # 오른쪽 신호등 자리에서 빨간 빛이 맥동한다
-      self._draw_glow(rect, 0.945, 0.300, 0.055, (255, 45, 45), t)
+      # 신호등 배지 왼쪽에서 빨간 빛이 맥동한다 (배지·Navi 배지와 겹치지 않게)
+      self._draw_glow(rect, 0.845, 0.300, 0.035, (255, 45, 45), t)
     elif expr == "autohold":
       # 왼쪽 AUTO HOLD 표지판 자리에서 빨간 빛이 맥동한다
       self._draw_glow(rect, 0.092, 0.270, 0.075, (255, 60, 60), t)
@@ -791,6 +791,13 @@ class ForestImageSaver(MochiSaver):
       if active:
         rl.draw_circle(int(cx - 14 * s), int(cy - 14 * s), int(13 * s), rl.Color(255, 255, 255, 190))
 
+  def _draw_text_shadowed(self, font, text, pos, size, color, s) -> None:
+    """투명 바탕에서도 숫자가 읽히게 검정 그림자·외곽선을 먼저 그린다."""
+    for dx, dy in [(-3, 0), (3, 0), (0, -3), (0, 3), (-2, 2), (2, 2)]:
+      rl.draw_text_ex(font, text, rl.Vector2(pos.x + dx * s, pos.y + dy * s), size, 0,
+                      rl.Color(0, 0, 0, 220))
+    rl.draw_text_ex(font, text, pos, size, 0, color)
+
   def _draw_speed_badge(self, rect: rl.Rectangle) -> None:
     """현재 속도 표시 (왼쪽 아래): km/h 큰 숫자."""
     try:
@@ -805,12 +812,11 @@ class ForestImageSaver(MochiSaver):
     uw = measure_text_cached(font, unit, unit_size).x
     w, h = nw + uw + 118 * s, 216 * s
     x, y = rect.x + 36 * s, rect.y + rect.height - h - 30 * s
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.32, 12,
-                              rl.Color(10, 14, 24, 190))
-    rl.draw_text_ex(font, num, rl.Vector2(x + 46 * s, y + 24 * s), num_size, 0,
-                    rl.Color(255, 255, 255, 255))
-    rl.draw_text_ex(font, unit, rl.Vector2(x + 62 * s + nw, y + 118 * s), unit_size, 0,
-                    rl.Color(190, 220, 255, 255))
+    # 검정 바탕 없이 투명하게. 위치·크기는 그대로 두고 글자 그림자로만 가독성 확보.
+    self._draw_text_shadowed(font, num, rl.Vector2(x + 46 * s, y + 24 * s), num_size,
+                             rl.Color(255, 255, 255, 255), s)
+    self._draw_text_shadowed(font, unit, rl.Vector2(x + 62 * s + nw, y + 118 * s), unit_size,
+                             rl.Color(190, 220, 255, 255), s)
 
   def _draw_cruise_badge(self, rect: rl.Rectangle) -> None:
     """크루즈 목표 속도 표시 (오른쪽 아래): 설정 속도 km/h, 꺼져 있으면 흐리게."""
@@ -833,15 +839,14 @@ class ForestImageSaver(MochiSaver):
     uw = measure_text_cached(font, unit, unit_size).x
     w, h = lw + nw + uw + 164 * s, 216 * s
     x, y = rect.x + rect.width - w - 36 * s, rect.y + rect.height - h - 30 * s
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.32, 12,
-                              rl.Color(10, 14, 24, 190))
+    # 검정 바탕 없이 투명하게. 위치·크기는 그대로 두고 글자 그림자로만 가독성 확보.
     main = (140, 255, 190) if (is_set and enabled) else (170, 180, 195)
-    rl.draw_text_ex(font, label, rl.Vector2(x + 46 * s, y + 124 * s), label_size, 0,
-                    rl.Color(190, 220, 255, 255))
-    rl.draw_text_ex(font, num, rl.Vector2(x + 70 * s + lw, y + 24 * s), num_size, 0,
-                    rl.Color(*main, 255))
-    rl.draw_text_ex(font, unit, rl.Vector2(x + 86 * s + lw + nw, y + 118 * s), unit_size, 0,
-                    rl.Color(190, 220, 255, 255))
+    self._draw_text_shadowed(font, label, rl.Vector2(x + 46 * s, y + 124 * s), label_size,
+                             rl.Color(190, 220, 255, 255), s)
+    self._draw_text_shadowed(font, num, rl.Vector2(x + 70 * s + lw, y + 24 * s), num_size,
+                             rl.Color(*main, 255), s)
+    self._draw_text_shadowed(font, unit, rl.Vector2(x + 86 * s + lw + nw, y + 118 * s), unit_size,
+                             rl.Color(190, 220, 255, 255), s)
 
   # 감속 이유(desiredSource) 한글 이름: 갑자기 속도가 낮아지는 이유 표시용
   _DECEL_SOURCE_LABELS = {
