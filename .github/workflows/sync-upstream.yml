@@ -30,6 +30,14 @@ jobs:
           rm -rf .github/workflows
           git checkout HEAD -- .github/workflows
           git add -A .github/workflows
+          # The native prebuilt binary conflicts whenever upstream rebuilds it,
+          # because this fork carries its own camera-fix build. Take the
+          # upstream prebuilt so the sync does not stall; the device rebuilds
+          # the native library from fork source on boot when the manifest
+          # hash does not match, and the prebuilt is refreshed from the
+          # Onroad UI artifact afterwards.
+          git checkout upstream/carrot-wip -- openpilot/selfdrive/ui/onroad_native/prebuilt
+          git add -A openpilot/selfdrive/ui/onroad_native/prebuilt
           unmerged=$(git diff --name-only --diff-filter=U)
           if [ -n "$unmerged" ]; then
             echo "Unresolved conflicts outside workflow files:"
