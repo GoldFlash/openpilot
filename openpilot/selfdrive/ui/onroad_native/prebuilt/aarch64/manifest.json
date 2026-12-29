@@ -1,11 +1,11 @@
 {
   "schema": 3,
-  "abi": 3,
+  "abi": 4,
   "arch": "aarch64",
   "rust": "1.94.1",
-  "inputs": "667dffe22d9b34c6dfacc5e7fdf4f755373439456bd4728d1857e9e54cc66c10",
+  "inputs": "e28bf9d87137d78644567f1e02427bde4c0414303bffdb73f6bdb2d0c0f85e6b",
   "shared": "6f10c9a57730e82cc94546729b8d6c5a2672e2d0fabe394378b0e3096c126162",
-  "host": "3feb8bcb7eb4f44237473e75c032f70702fa01087d3035f24d870ccce5e567ec",
+  "host": "824a8fe499f32bcc99921e513079ea19f77f83dc94c7a9c284537f444dd4c64b",
   "assets": [
     "fonts/OFL.txt",
     "fonts/PretendardVariable.ttf",
@@ -16,7 +16,7 @@
     "images/experimental.png"
   ],
   "files": {
-    "libcarrot_onroad.so": "abeba3699a3b2d41bd63fab788a9395ce4a8ff2056b76c909adb47555fd8b628"
+    "libcarrot_onroad.so": "b91bcf7064aa130f9c9b4e100c5414cabf19077081968bc322b83f8b6ad00b94"
   },
   "messages": {
     "Event": [
