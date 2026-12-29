@@ -429,3 +429,50 @@ def test_only_populated_lists_clear_without_losing_aliases_or_batch_samples():
   assert len(ref) == 1
   parser2.update([5, []])
   assert ref == []
+
+
+def test_only_accepted_frames_publish_history_and_timestamps():
+  dbc = 'hyundai_canfd_generated'
+  name = 'SCC_CONTROL'
+  packer = CANPacker(dbc)
+  parser = CANParser(dbc, [(name, 50)], 0)
+  addr = parser.dbc.name_to_msg[name].address
+  state = parser.message_states[addr]
+
+  def frame(bad=False):
+    data = bytearray(packer.pack(addr, {}))
+    if bad:
+      data[-1] ^= 0x80
+    return addr, bytes(data), 0
+
+  t = 2**54 + 1
+  assert parser.update([t, [frame(bad=True)]]) == set()
+  assert not parser.vl_all[name] and not state.all_vals and not state.vals
+  assert addr not in parser.dat and parser.ts_nanos[name]['COUNTER'] == 0
+
+  first, second, rejected, third = frame(), frame(), frame(bad=True), frame()
+  assert parser.update([[t, [first, second]], [t + 1, [rejected]], [t + 2, [third]]]) == {addr}
+  history = parser.vl_all[name]['COUNTER']
+  assert history is parser.vl_all[addr]['COUNTER']
+  assert history == [1, 2, 4]
+  assert list(state.timestamps) == [t, t, t + 2]
+  assert parser.update([t + 3, [frame(bad=True)]]) == set()
+  assert not history and parser.vl_all[addr]['COUNTER'] is history
+  assert parser.dat[addr] == third[1]
+  assert parser.vl[name]['COUNTER'] == 4
+  assert set(parser.ts_nanos[addr].values()) == {t + 2}
+
+
+def test_cached_counter_and_checksum_do_not_share_sender_state():
+  first = CANPacker('hyundai_canfd_generated')
+  second = CANPacker('hyundai_canfd_generated')
+  msg = first.dbc.name_to_msg['SCC_CONTROL']
+  assert msg is second.dbc.name_to_msg['SCC_CONTROL']
+  assert msg.counter is msg.sigs['COUNTER']
+  assert msg.checksum is msg.sigs['CHECKSUM']
+  reference = CANPacker('hyundai_canfd_generated')
+  for packer, rx, counter in [(first, 254, 255), (second, 10, 11), (first, 1, 0), (second, None, 12)]:
+    data = packer.pack(msg.address, {}, rx_counter=rx)
+    assert data == reference.pack_python(msg.address, {'COUNTER': counter})
+    assert data[2] == counter
+    assert int.from_bytes(data[:2], 'little') == msg.checksum.calc_checksum(msg.address, msg.checksum, bytearray(data))
