@@ -889,17 +889,15 @@ class ForestImageSaver(MochiSaver):
     lw = measure_text_cached(font, reason, main_size).x
     nw = measure_text_cached(font, num, main_size).x
     uw = measure_text_cached(font, unit, main_size).x
-    w, h = lw + nw + uw + 190 * s, 190 * s
+    w = lw + nw + uw + 190 * s
     x, y = rect.x + (rect.width - w) / 2, rect.y + 30 * s
-    pulse = 0.75 + 0.25 * abs(math.sin(t * 2.5))
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.36, 12,
-                              rl.Color(24, 14, 10, int(205 * pulse)))
-    rl.draw_text_ex(font, reason, rl.Vector2(x + 50 * s, y + 28 * s), main_size, 0,
-                    rl.Color(255, 220, 80, 255))
-    rl.draw_text_ex(font, num, rl.Vector2(x + 80 * s + lw, y + 28 * s), main_size, 0,
-                    rl.Color(255, 150, 40, 255))
-    rl.draw_text_ex(font, unit, rl.Vector2(x + 110 * s + lw + nw, y + 28 * s), main_size, 0,
-                    rl.Color(120, 230, 255, 255))
+    # 검정 바탕 없이 투명하게. 위치·크기·색상은 그대로 두고 글자 그림자로만 가독성 확보.
+    self._draw_text_shadowed(font, reason, rl.Vector2(x + 50 * s, y + 28 * s), main_size,
+                             rl.Color(255, 220, 80, 255), s)
+    self._draw_text_shadowed(font, num, rl.Vector2(x + 80 * s + lw, y + 28 * s), main_size,
+                             rl.Color(255, 150, 40, 255), s)
+    self._draw_text_shadowed(font, unit, rl.Vector2(x + 110 * s + lw + nw, y + 28 * s), main_size,
+                             rl.Color(120, 230, 255, 255), s)
 
   def _draw_neon_text(self, rect: rl.Rectangle, text: str, rgb, t: float) -> None:
     """AUTO START/STOP 네온 글자 맥동 (아래 가운데)."""
