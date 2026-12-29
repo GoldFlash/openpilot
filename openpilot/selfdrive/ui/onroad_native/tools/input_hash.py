@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = 3
-ABI = 3
+ABI = 4
 LIBRARY = 'libcarrot_onroad.so'
 MANIFEST = 'manifest.json'
 ROOT = Path(__file__).resolve().parents[5]

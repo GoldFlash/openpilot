@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define CARROT_ONROAD_ABI 3
+#define CARROT_ONROAD_ABI 4
 
 uint32_t carrot_onroad_abi_version(void);
 
@@ -60,6 +60,8 @@ typedef struct {
   int32_t last_error;
   uint64_t uneven;     // 화면에 50ms 머물지 못한 장면의 수
   float delay_ms_avg;  // 장면을 찍기 시작해서 화면에 걸기까지. 보이는 것은 그다음 vblank 다
+  uint64_t camera_received;  // 카메라 장면을 받은 횟수
+  uint64_t video_none;       // 깔 영상이 없어 검게 그린 횟수
 } carrot_onroad_stats_t;
 
 int32_t carrot_onroad_stats(void *handle, carrot_onroad_stats_t *out);

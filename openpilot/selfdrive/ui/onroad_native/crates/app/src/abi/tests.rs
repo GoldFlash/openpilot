@@ -62,6 +62,8 @@ impl Handle {
             last_error: 0,
             uneven: 0,
             delay_ms_avg: 0.0,
+            camera_received: 0,
+            video_none: 0,
         };
         // SAFETY: 아직 멈추지 않은 handle 이다.
         assert_eq!(unsafe { carrot_onroad_stats(self.0, &mut stats) }, 0);

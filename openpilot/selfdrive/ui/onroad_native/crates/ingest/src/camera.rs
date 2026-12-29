@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 /// `onroad/cameraview.py` `CONNECTION_RETRY_INTERVAL`
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 
+/// 연결이 살아 있다고 해도 이만큼 장면이 없으면 멈춘 것으로 보고 다시 잇는다.
+/// 지브리 화면이 오래 떠 있다가 돌아올 때 연결만 살아 있고 장면이 안 와서
+/// 검게 남는 경우를 막는다.
+const STALE_AFTER: Duration = Duration::from_secs(1);
+
 /// 프로세스에서 지금까지 이은 횟수. `Camera`를 새로 열어도 앞의 연결과 번호가 겹치지 않는다.
 static CONNECTIONS: AtomicU32 = AtomicU32::new(0);
 
@@ -54,6 +59,7 @@ pub struct Camera {
     raw: NonNull<RawCamera>,
     session: u32,
     tried_at: Option<Instant>,
+    last_frame_at: Option<Instant>,
     /// 다른 스레드로 넘기지 못하게 한다.
     _thread: PhantomData<*const ()>,
 }
@@ -85,7 +91,7 @@ impl Camera {
         // SAFETY: 값만 넘긴다. 심은 늘 새로 만든 것을 돌려준다.
         let raw = unsafe { ingest_camera_open(stream as c_int) };
         let raw = NonNull::new(raw).expect("C++ new 는 NULL 을 주지 않는다");
-        Self { raw, session: 0, tried_at: None, _thread: PhantomData }
+        Self { raw, session: 0, tried_at: None, last_frame_at: None, _thread: PhantomData }
     }
 
     pub fn connected(&self) -> bool {
@@ -95,13 +101,17 @@ impl Camera {
 
     /// 가장 새 한 장을 받는다. 끊겨 있으면 사이를 두고 다시 잇는다.
     pub fn receive(&mut self, timeout: Duration) -> Option<CameraFrame<'_>> {
-        if !self.connected() && !self.reconnect() {
+        let stale = self.last_frame_at.is_some_and(|at| at.elapsed() > STALE_AFTER);
+        if (!self.connected() || stale) && !self.reconnect() {
             return None;
         }
         let timeout_ms = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
         let mut raw = RawFrame::EMPTY;
         // SAFETY: `raw`는 살아 있고 `out`은 쓸 수 있는 자리다.
         let received = unsafe { ingest_camera_receive(self.raw.as_ptr(), timeout_ms, &mut raw) };
+        if received {
+            self.last_frame_at = Some(Instant::now());
+        }
         received.then(|| self.frame(raw))
     }
 
@@ -114,6 +124,8 @@ impl Camera {
         let connected = unsafe { ingest_camera_connect(self.raw.as_ptr()) };
         if connected {
             self.session = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+            // 새로 이은 직후에는 첫 장면이 올 시간을 준다.
+            self.last_frame_at = Some(Instant::now());
         }
         connected
     }

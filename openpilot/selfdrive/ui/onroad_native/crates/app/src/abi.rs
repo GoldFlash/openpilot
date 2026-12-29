@@ -15,7 +15,7 @@ use crate::app::{App, Follow, Options, Present, Raster};
 use crate::record;
 use crate::session::Event;
 
-const ABI: u32 = 3;
+const ABI: u32 = 4;
 
 #[repr(C)]
 pub struct Config {
@@ -44,6 +44,8 @@ pub struct StatsOut {
     last_error: i32,
     uneven: u64,
     delay_ms_avg: f32,
+    camera_received: u64,
+    video_none: u64,
 }
 
 /// 패닉이 C 로 넘어가지 않게 한다.
@@ -194,6 +196,8 @@ pub unsafe extern "C" fn carrot_onroad_stats(handle: *mut c_void, out: *mut Stat
             last_error: failure.map_or(0, Failure::code),
             uneven: stats.uneven,
             delay_ms_avg: stats.delay_ms(),
+            camera_received: stats.camera_received,
+            video_none: stats.video_none,
         };
         // SAFETY: 크기를 확인한 쓸 수 있는 자리다.
         unsafe { out.write(written) };

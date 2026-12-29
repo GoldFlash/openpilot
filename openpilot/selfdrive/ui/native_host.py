@@ -54,7 +54,8 @@ class Event(ctypes.Structure):
 class Stats(ctypes.Structure):
   _fields_ = [('size', ctypes.c_uint32), ('frames', ctypes.c_uint64), ('dropped', ctypes.c_uint64),
               ('draw_ms_avg', ctypes.c_float), ('draw_ms_max', ctypes.c_float), ('last_error', ctypes.c_int32),
-              ('uneven', ctypes.c_uint64), ('delay_ms_avg', ctypes.c_float)]
+              ('uneven', ctypes.c_uint64), ('delay_ms_avg', ctypes.c_float),
+              ('camera_received', ctypes.c_uint64), ('video_none', ctypes.c_uint64)]
 
 
 SIGNATURES = {
@@ -323,7 +324,8 @@ class NativeHost:
   def _log_stats(self) -> None:
     if stats := self._read_stats():
       cloudlog.info(f'onroad renderer: frames={stats.frames} dropped={stats.dropped} draw_ms_avg={stats.draw_ms_avg:.2f} ' +
-                    f'draw_ms_max={stats.draw_ms_max:.2f} uneven={stats.uneven} delay_ms_avg={stats.delay_ms_avg:.1f} last_error={stats.last_error}')
+                    f'draw_ms_max={stats.draw_ms_max:.2f} uneven={stats.uneven} delay_ms_avg={stats.delay_ms_avg:.1f} ' +
+                    f'camera_received={stats.camera_received} video_none={stats.video_none} last_error={stats.last_error}')
 
   def _fail(self, reason: str) -> None:
     cloudlog.error(f'onroad renderer: {reason}, restarting with the legacy UI')
