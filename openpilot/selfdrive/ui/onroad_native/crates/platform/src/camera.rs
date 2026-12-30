@@ -46,6 +46,11 @@ impl<T> BufferCache<T> {
         };
         Ok(&self.0[at].1)
     }
+
+    /// 만든 것이 낡아 못 쓰게 됐을 때 버린다. 다음에 부르면 새로 만든다.
+    pub fn remove(&mut self, key: BufferKey) {
+        self.0.retain(|(known, _)| *known != key);
+    }
 }
 
 #[cfg(test)]

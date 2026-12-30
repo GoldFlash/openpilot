@@ -95,7 +95,9 @@ impl ImportedTexture {
         stride: u32,
         export: impl FnOnce() -> Result<OwnedFd, Error>,
     ) -> Result<glow::Texture, Error> {
+        let mut export = Some(export);
         self.attach(key, || {
+            let export = export.take().ok_or_else(|| Error::new("이미 꺼낸 버퍼입니다"))?;
             let fd = export()?;
             let attributes = ui_attributes(size, stride, fd.as_raw_fd());
             Ok((fd, attributes.into()))
@@ -105,17 +107,28 @@ impl ImportedTexture {
     fn attach(
         &mut self,
         key: BufferKey,
-        describe: impl FnOnce() -> Result<(OwnedFd, Vec<egl::Int>), Error>,
+        mut describe: impl FnMut() -> Result<(OwnedFd, Vec<egl::Int>), Error>,
     ) -> Result<glow::Texture, Error> {
-        let (create, destroy, display) = (self.create, self.destroy, self.display);
-        let image = self.images.get(key, || {
-            let (fd, attributes) = describe()?;
-            import(create, destroy, display, fd, &attributes)
-        })?;
-        // SAFETY: 컨텍스트가 묶인 스레드이고 이미지는 살아 있다.
-        unsafe { self.gl.bind_texture(TEXTURE_EXTERNAL, Some(self.texture)) };
-        (self.target)(TEXTURE_EXTERNAL, image.raw);
-        Ok(self.texture)
+        // 몇 분 지나면 드라이버가 옛 EGLImage 를 검게 비추는 일이 있다.
+        // 붙일 때 GL 오류가 나면 캐시를 버리고 새 이미지로 한 번 다시 붙인다.
+        for attempt in 0..2 {
+            let (create, destroy, display) = (self.create, self.destroy, self.display);
+            let image = self.images.get(key, || {
+                let (fd, attributes) = describe()?;
+                import(create, destroy, display, fd, &attributes)
+            })?;
+            // SAFETY: 컨텍스트가 묶인 스레드이고 이미지는 살아 있다.
+            unsafe { self.gl.bind_texture(TEXTURE_EXTERNAL, Some(self.texture)) };
+            (self.target)(TEXTURE_EXTERNAL, image.raw);
+            // SAFETY: 위와 같다.
+            let error = unsafe { self.gl.get_error() };
+            if error == glow::NO_ERROR {
+                return Ok(self.texture);
+            }
+            eprintln!("carrot_onroad: 카메라 텍스처 붙이기 오류 {error:#x} (시도 {})", attempt + 1);
+            self.images.remove(key);
+        }
+        Err(Error::new("카메라 텍스처를 붙이지 못했습니다"))
     }
 }
 
