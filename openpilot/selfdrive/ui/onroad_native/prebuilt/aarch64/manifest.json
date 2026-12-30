@@ -2567,6 +2567,7 @@
       "parallaxScene @28:ParallaxScene",
       "modelRequests @29:ModelRequests",
       "nooReadout @30:NooReadout",
+      "readyForecast @31:ReadyForecast",
       "lateralPlannerSolutionDEPRECATED @25:Deprecated.LateralPlannerSolution",
       "deprecated:group"
     ],
@@ -2585,6 +2586,15 @@
       "yStd @5:List(Float32)",
       "yawStd @6:List(Float32)",
       "yawRateStd @7:List(Float32)"
+    ],
+    "log.capnp/struct ModelDataV2/struct ReadyForecast": [
+      "present @0:Bool",
+      "sourceFrame @1:UInt32",
+      "sourceEof @2:UInt64",
+      "accel @3:Float32",
+      "speed3 @4:Float32",
+      "speed5 @5:Float32",
+      "parkedTest @6:Bool"
     ],
     "log.capnp/struct ModelDataV2/struct NooReadout": [
       "present @0:Bool",
