@@ -1,6 +1,29 @@
 """TBT turn lifetime anchored to wheel-speed distance, with driver abort evidence."""
 import math
 
+EARLY_MAX_M = 300.
+EARLY_CANCEL_SEC = 1.0
+
+
+def early_distance(limit_kph, speed):
+  """Lamp lead: an assumed turn-lane length for the road, plus 3 s of travel.
+
+  Turn lanes measured on the owner's routes: about 65 m on a 40 km/h road and
+  200 m on a 60 km/h road. Lamp only; steering keeps its own ATC distances.
+  """
+  if not (math.isfinite(limit_kph) and math.isfinite(speed)) or limit_kph <= 0:
+    return None
+  lane = 70. + (200.-70.) * min(max((limit_kph-40.) / 20., 0.), 1.)
+  return min(max(lane + 3. * max(limit_kph/3.6, speed), 30.), EARLY_MAX_M)
+
+
+def atc_direction(atc_type):
+  """Turn direction of an ATC item (never a fork), else None."""
+  for side in ('left', 'right'):
+    if atc_type in ('turn '+side, 'atc '+side, 'turn '+side+' prepare', 'atc '+side+' prepare'):
+      return side
+  return None
+
 
 class Travel:
   def __init__(self):
@@ -30,16 +53,18 @@ class TurnJourney:
     self.pending = None
     self.reason = 'idle'
     self.cancelled_until = 0.
+    self.finished = None
 
-  def start(self, now, direction, distance, travel, heading, target):
+  def start(self, now, direction, distance, travel, heading, target, early=False):
     self.active = {'direction':direction, 'start':now, 'end':travel[1]+distance+30.,
                    'turn':travel[1]+distance, 'epoch':travel[0], 'heading':heading,
                    'rotation':0., 'entered':False,
-                   'target':target, 'centred':None, 'peak_angle':0.}
+                   'target':target, 'centred':None, 'peak_angle':0.,
+                   'early':early, 'mismatch':None}
     self.reason = 'approach'
 
   def update(self, now, mode, valid, cue, direction, atc_type, *, travel, distance, speed, angle,
-             heading, pressed, torque, target=None, cancelled=False):
+             heading, pressed, torque, target=None, cancelled=False, lead=None, lead_allowed=True):
     previous, self.cue = self.cue, cue
     changed, self.mode = self.mode != mode, mode
     if (not valid or not mode or changed or travel is None or heading is None or cancelled or
@@ -63,7 +88,26 @@ class TurnJourney:
           # Returning the wheel completes this turn, then hands over without
           # replaying a tap for a same-direction continuation.
           self.pending = (direction, next_turn, target)
+    # Light the lamp ahead of the turn lane from navigation alone. This only
+    # starts the lamp hold; ATC steering keeps its own admission and distances.
+    side = atc_direction(atc_type)
+    lead_ok = (lead is not None and math.isfinite(lead) and distance is not None and math.isfinite(distance))
+    if (self.active is None and lead_allowed and lead_ok and side and 0 < distance <= lead and
+        now >= self.cancelled_until and
+        not (self.finished is not None and self.finished[0] == travel[0] and abs(travel[1]+distance-self.finished[1]) < 30.)):
+      self.start(now, side, distance, travel, heading, target, early=True)
     a = self.active
+    if a and a['early'] and not a['entered'] and travel[1] < a['turn']-10:
+      if side == a['direction']:
+        a['mismatch'] = None
+        if distance is not None and math.isfinite(distance) and distance > 0:
+          # Follow navigation's distance until the corner (reroutes, GPS drift).
+          a['turn'], a['end'] = travel[1]+distance, travel[1]+distance+30.
+      else:
+        a['mismatch'] = now if a['mismatch'] is None else a['mismatch']
+        if now-a['mismatch'] >= EARLY_CANCEL_SEC:
+          self.active, self.pending, self.reason = None, None, 'navigation'
+          return None
     if not a:
       return None
     if (a['epoch'] != travel[0] or now-a['start'] >= 300 or
@@ -90,10 +134,13 @@ class TurnJourney:
     complete = a['centred'] is not None and now-a['centred'] >= .4
     # Only a turn with measured rotation and selected-side steering can finish
     # on wheel return. Approach/traffic-light waits must not end at a straight
-    # wheel. No settling delay after return within 20 degrees while moving.
-    returned = a['entered'] and a['peak_angle'] > 30 and abs(angle) <= 20 and speed >= 1/3.6
+    # wheel. Like a stalk's self-cancel, finish once the wheel has unwound to a
+    # third of its peak (at least within 20 degrees) while moving.
+    returned = (a['entered'] and a['peak_angle'] > 30 and abs(angle) <= max(20., a['peak_angle']/3.) and
+                speed >= 1/3.6)
     expired = travel[1] >= a['end'] and (complete or travel[1] >= a['end']+30)
     if returned or expired:
+      self.finished = (a['epoch'], a['turn'])
       self.active, self.reason = None, 'completed'
       if self.pending:
         next_direction, next_turn, next_target = self.pending

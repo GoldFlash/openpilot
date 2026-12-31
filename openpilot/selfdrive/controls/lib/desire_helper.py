@@ -502,7 +502,9 @@ class DesireHelper:
       right_line_ok = self.right.lane_line_info_mod in (0, 5)
     else:
       # Hyundai lane color: 0 none, 1 white, 2 yellow, 3 blue. Only yellow blocks a lane change.
-      left_line_ok = self.left.lane_line_info_raw // 10 != 2
+      # A left-turn lane is often bounded by yellow dashes (20, or the inner dashes 25 of a double line).
+      left_line_ok = self.left.lane_line_info_raw // 10 != 2 or (
+        self.atc_type == "atc left" and self.left.lane_line_info_raw in (20, 25))
       right_line_ok = self.right.lane_line_info_raw // 10 != 2
     self.left.compute_lane_change_available(lane_line_info_lt_20=left_line_ok, ignore_bsd=ignore_bsd)
     self.right.compute_lane_change_available(lane_line_info_lt_20=right_line_ok, ignore_bsd=ignore_bsd)
@@ -706,7 +708,7 @@ class DesireHelper:
     atc_lane_change_manual_only = (
       atc_lane_change_requested and
       not driver_enabled and
-      self.atc_type in ("fork left", "atc left")
+      self.atc_type == "fork left"
     )
     atc_lane_change_only = atc_lane_change_requested and not driver_enabled
     # Re-evaluate the complete admission, not just the one-frame dashed edge.
@@ -992,6 +994,9 @@ class DesireHelper:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
                 can_start = not earlier_exit and not oem_bsd
                 # Raw 0 also occurs on cars without OEM lane-type input. Retain their geometry path.
+                # Moving into a left-turn lane can face oncoming traffic: also require the left front clear.
+                if blinker_state == BLINKER_LEFT and self.atc_type == "atc left":
+                  can_start = can_start and target_front_clear(radarState, left=True)
                 if right_atc_lane_change and side.lane_line_info_raw != 0:
                   can_start = can_start and (atc_dashed_ready if side.lane_line_info_mod in (0, 5) else atc_inputs_clear)
               if can_start and assistant_direction and not self.tesla_auto_signals and self.assistant_lane.signal_route != 'ordinary':
