@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import json
+from pathlib import Path
 import re
 import subprocess
 import time
@@ -35,6 +37,19 @@ AUTO_REBOOT_PARK = "park"
 AUTO_REBOOT_DISENGAGED = "disengaged"
 AUTO_REBOOT_MODES = {AUTO_REBOOT_OFF, AUTO_REBOOT_PARK, AUTO_REBOOT_DISENGAGED}
 
+# Parked reboot (william-wip): restart only after the car has stayed off for a
+# while, like an OS update scheduled for idle hours. A short stop never reboots.
+# Minutes come from a small JSON file so the web UI needs no change:
+#   /data/media/0/carrot/auto_reboot_parked.json  {"minutes": 30}   (0 = off)
+# The parked start time survives the reboot, so an update that lands while the
+# car is still parked is applied on the next pass without waiting again.
+AUTO_REBOOT_PARKED = "parked"
+PARKED_CONFIG = Path("/data/media/0/carrot/auto_reboot_parked.json")
+PARKED_STATE = Path("/data/media/0/carrot/parked_since.json")
+PARKED_MIN_UPTIME = 600.0           # let the post-reboot build settle first
+PARKED_MAX_AGE = 3 * 24 * 3600.0    # a stale or skewed clock restarts the count
+PARKED_SAMPLE_INTERVAL = 10.0
+
 _last_pull_at = float("-inf")
 
 
@@ -60,6 +75,75 @@ def _auto_reboot_mode() -> str:
   except Exception:
     return AUTO_REBOOT_OFF
   return mode if mode in AUTO_REBOOT_MODES else AUTO_REBOOT_OFF
+
+
+def _parked_minutes(path: Path = PARKED_CONFIG) -> int:
+  try:
+    minutes = int(json.loads(path.read_text(encoding="utf-8")).get("minutes", 0))
+  except Exception:
+    return 0
+  return minutes if 0 < minutes <= 24 * 60 else 0
+
+
+def _uptime() -> float:
+  try:
+    return float(Path("/proc/uptime").read_text().split()[0])
+  except Exception:
+    return 0.0
+
+
+class ParkedTracker:
+  """Remembers when the car was switched off, across device reboots."""
+
+  def __init__(self, path: Path = PARKED_STATE, clock=time.time) -> None:
+    self.path = path
+    self.clock = clock
+
+  def _read(self) -> float | None:
+    try:
+      value = float(json.loads(self.path.read_text(encoding="utf-8"))["since"])
+    except Exception:
+      return None
+    return value
+
+  def update(self, offroad: bool | None) -> float | None:
+    """Seconds parked so far, or None while driving or unknown."""
+    if offroad is None:
+      return None
+    if not offroad:
+      try:
+        self.path.unlink()
+      except FileNotFoundError:
+        pass
+      except OSError:
+        pass
+      return None
+    now = self.clock()
+    since = self._read()
+    if since is None or since > now or now - since > PARKED_MAX_AGE:
+      since = now
+      try:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"since": since}), encoding="utf-8")
+        tmp.replace(self.path)
+      except OSError:
+        return None
+    return now - since
+
+
+class ParkedRebootCondition:
+  def __init__(self, minutes: int, tracker: ParkedTracker, uptime=_uptime,
+               min_uptime: float = PARKED_MIN_UPTIME) -> None:
+    self.seconds = max(0, int(minutes)) * 60.0
+    self.tracker = tracker
+    self.uptime = uptime
+    self.min_uptime = min_uptime
+
+  def update(self, *, device_state_valid: bool, device_started: bool) -> bool:
+    parked = self.tracker.update((not device_started) if device_state_valid else None)
+    return (self.seconds > 0 and parked is not None and parked >= self.seconds and
+            self.uptime() >= self.min_uptime)
 
 
 def _verified_update_target(status: dict) -> tuple[int, str]:
@@ -255,14 +339,16 @@ async def _attempt_update(monitor) -> tuple[bool, bool, str]:
     clear_git_status_cache()
 
 
-async def _wait_for_auto_reboot(initial_mode: str, updated_head: str) -> None:
+async def _wait_for_auto_reboot(initial_mode: str, updated_head: str, parked_minutes: int = 0,
+                                tracker: ParkedTracker | None = None) -> None:
   # Create a dedicated SubMaster only while an actual update is pending, so
   # ordinary auto-update polling adds no continuous msgq workload.
   from openpilot.cereal import messaging
 
   sm = messaging.SubMaster(["carState", "selfdriveState", "deviceState"])
-  mode = initial_mode
+  mode = AUTO_REBOOT_PARKED if parked_minutes > 0 else initial_mode
   condition = AutoRebootCondition(mode)
+  parked = ParkedRebootCondition(parked_minutes, tracker or ParkedTracker()) if parked_minutes > 0 else None
   pending = write_auto_update_event(
     "reboot_pending",
     new_head=updated_head,
@@ -277,7 +363,14 @@ async def _wait_for_auto_reboot(initial_mode: str, updated_head: str) -> None:
   print(f"[auto_update] reboot armed mode={mode}", flush=True)
 
   while True:
-    selected_mode = _auto_reboot_mode()
+    minutes = _parked_minutes()
+    if minutes != parked_minutes:
+      parked_minutes = minutes
+      parked = ParkedRebootCondition(minutes, tracker or ParkedTracker()) if minutes > 0 else None
+      mode = AUTO_REBOOT_PARKED if parked else _auto_reboot_mode()
+      condition = AutoRebootCondition(mode)
+      print(f"[auto_update] parked reboot minutes={minutes}", flush=True)
+    selected_mode = AUTO_REBOOT_PARKED if parked else _auto_reboot_mode()
     if selected_mode == AUTO_REBOOT_OFF:
       write_auto_update_event("updated", new_head=updated_head, target_head=updated_head, reboot_mode=AUTO_REBOOT_OFF)
       print("[auto_update] reboot cancelled", flush=True)
@@ -294,15 +387,19 @@ async def _wait_for_auto_reboot(initial_mode: str, updated_head: str) -> None:
     engaged = bool(sm["selfdriveState"].enabled) if selfdrive_valid else False
     gear_shifter = sm["carState"].gearShifter if car_state_valid else None
     device_started = bool(sm["deviceState"].started) if device_state_valid else True
-    if condition.update(
-      now=time.monotonic(),
-      selfdrive_valid=selfdrive_valid,
-      engaged=engaged,
-      car_state_valid=car_state_valid,
-      gear_shifter=gear_shifter,
-      device_state_valid=device_state_valid,
-      device_started=device_started,
-    ):
+    if parked is not None:
+      ready = parked.update(device_state_valid=device_state_valid, device_started=device_started)
+    else:
+      ready = condition.update(
+        now=time.monotonic(),
+        selfdrive_valid=selfdrive_valid,
+        engaged=engaged,
+        car_state_valid=car_state_valid,
+        gear_shifter=gear_shifter,
+        device_state_valid=device_state_valid,
+        device_started=device_started,
+      )
+    if ready:
       state = read_auto_update_state()
       if state.get("reboot_requested_head") == updated_head:
         _record_error(
@@ -533,6 +630,16 @@ async def _run_git_pull(target_head: str) -> tuple[bool, bool, str]:
   return True, True, new_head
 
 
+def _sample_parked(tracker: ParkedTracker) -> None:
+  # Keep the parked clock running even with no update pending, so an update
+  # that arrives after hours in the driveway can apply right away.
+  try:
+    from openpilot.common.params import Params
+    tracker.update(Params().get_bool("IsOffroad"))
+  except Exception:
+    pass
+
+
 async def auto_update_loop(
   interval: float = AUTO_UPDATE_POLL_INTERVAL,
   initial_delay: float = AUTO_UPDATE_INITIAL_DELAY,
@@ -545,18 +652,24 @@ async def auto_update_loop(
 
 async def _auto_update_loop(monitor, interval: float, initial_delay: float) -> None:
   next_check = 0.0
+  tracker = ParkedTracker()
+  next_parked_sample = 0.0
   if initial_delay > 0:
     await asyncio.sleep(initial_delay)
 
   while True:
     try:
+      if time.monotonic() >= next_parked_sample:
+        next_parked_sample = time.monotonic() + PARKED_SAMPLE_INTERVAL
+        _sample_parked(tracker)
       if _auto_update_enabled() and monitor.ready() and time.monotonic() >= next_check:
         ok, updated, new_head = await _attempt_update(monitor)
         next_check = time.monotonic() + interval
         mode = _auto_reboot_mode()
-        if updated and mode != AUTO_REBOOT_OFF:
+        parked_minutes = _parked_minutes()
+        if updated and (parked_minutes > 0 or mode != AUTO_REBOOT_OFF):
           try:
-            await _wait_for_auto_reboot(mode, new_head)
+            await _wait_for_auto_reboot(mode, new_head, parked_minutes, tracker)
           except asyncio.CancelledError:
             raise
           except Exception as exc:

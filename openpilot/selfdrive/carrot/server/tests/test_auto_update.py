@@ -405,3 +405,54 @@ def test_manual_pull_does_not_clear_unrelated_or_reboot_errors(monkeypatch):
   ]:
     monkeypatch.setattr(auto_update, "read_auto_update_state", lambda state=state: state)
     auto_update.clear_recovered_git_ref_error()
+
+
+def test_parked_tracker_survives_reboot_and_resets_when_driving(tmp_path):
+  clock = [1000.0]
+  path = tmp_path / "parked.json"
+  tracker = auto_update.ParkedTracker(path, clock=lambda: clock[0])
+  assert tracker.update(True) == 0
+  clock[0] += 1800
+  # A new tracker (after a device reboot) keeps the original parked time.
+  assert auto_update.ParkedTracker(path, clock=lambda: clock[0]).update(True) == 1800
+  assert tracker.update(None) is None and path.exists()
+  assert tracker.update(False) is None and not path.exists()
+  assert tracker.update(True) == 0
+
+
+def test_parked_tracker_restarts_on_skewed_clock(tmp_path):
+  clock = [5000.0]
+  tracker = auto_update.ParkedTracker(tmp_path / "p.json", clock=lambda: clock[0])
+  tracker.update(True)
+  clock[0] = 100.0
+  assert tracker.update(True) == 0
+
+
+def test_parked_reboot_waits_for_minutes_and_uptime(tmp_path):
+  clock = [0.0]
+  uptime = [700.0]
+  tracker = auto_update.ParkedTracker(tmp_path / "p.json", clock=lambda: clock[0])
+  cond = auto_update.ParkedRebootCondition(30, tracker, uptime=lambda: uptime[0])
+  assert not cond.update(device_state_valid=True, device_started=False)
+  clock[0] = 29 * 60
+  assert not cond.update(device_state_valid=True, device_started=False)
+  clock[0] = 30 * 60
+  assert cond.update(device_state_valid=True, device_started=False)
+  uptime[0] = 100.0
+  assert not cond.update(device_state_valid=True, device_started=False)
+  uptime[0] = 700.0
+  # Driving or an unknown state never reboots, and driving restarts the count.
+  assert not cond.update(device_state_valid=False, device_started=False)
+  assert not cond.update(device_state_valid=True, device_started=True)
+  assert not cond.update(device_state_valid=True, device_started=False)
+
+
+def test_parked_minutes_config(tmp_path):
+  path = tmp_path / "c.json"
+  assert auto_update._parked_minutes(path) == 0
+  path.write_text("{\"minutes\": 30}")
+  assert auto_update._parked_minutes(path) == 30
+  path.write_text("{\"minutes\": 0}")
+  assert auto_update._parked_minutes(path) == 0
+  path.write_text("broken")
+  assert auto_update._parked_minutes(path) == 0
