@@ -24,6 +24,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
 from openpilot.selfdrive.carrot.signal_road_policy import ROAD_TIMEOUT, navi_motorway
 from openpilot.selfdrive.carrot.carrot_navi_control import CarrotNaviControl, parse_carrot_navi_control
+from openpilot.selfdrive.carrot.road_limit_smoother import RoadLimitSmoother
 from openpilot.selfdrive.navigation.vehicle_navi_route import read_ramp_status, read_turn_status, turn_side
 
 STOCK_ROUNDABOUT_GUIDANCE = {
@@ -174,6 +175,7 @@ class CarrotServ:
 
     self.nRoadLimitSpeed = 30
     self.nRoadLimitSpeed_last = 30
+    self.road_limit_smoother = RoadLimitSmoother()
     self.nRoadLimitSpeed_counter = 0
 
     self.active_carrot = 0     ## 1: CarrotMan Active, 2: sdi active , 3: speed decel active, 4: section active, 5: bump active, 6: speed limit active
@@ -2003,12 +2005,15 @@ class CarrotServ:
 
     limit_speed = 200
     road_limit_valid = not carrot_navi_active or self.carrot_navi_road_limit_valid
-    if self.autoRoadSpeedLimitOffset >= 0 and self.active_carrot>=2 and road_limit_valid:
-      if self.nRoadLimitSpeed >= 30:
-        road_speed_limit_offset = self.autoRoadSpeedLimitOffset
-        if not self.is_metric:
-          road_speed_limit_offset *= CV.KPH_TO_MPH
-        limit_speed = self.nRoadLimitSpeed + road_speed_limit_offset
+    if self.autoRoadSpeedLimitOffset >= 0:
+      road_limit_target = None
+      if self.active_carrot>=2 and road_limit_valid and self.nRoadLimitSpeed >= 30:
+        # nRoadLimitSpeed and the offset are both km/h (Carrot Web shows the offset in mph on imperial cars).
+        road_limit_target = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
+      engaged = CS is not None and bool(CS.cruiseState.enabled)
+      limit_speed = self.road_limit_smoother.update(time.monotonic(), road_limit_target, v_ego_kph, engaged)
+    else:
+      self.road_limit_smoother.reset()
 
     if self.active_carrot <= 1:
       self.xSpdType = self.navType = self.xTurnInfo = self.xTurnInfoNext = -1
