@@ -2,7 +2,7 @@ name: Onroad UI
 
 on:
   push:
-    branches: [carrot-wip]
+    branches: [carrot-wip, william-wip]
     paths:
       - 'openpilot/selfdrive/ui/**'
       - '!openpilot/selfdrive/ui/onroad_native/prebuilt/**'

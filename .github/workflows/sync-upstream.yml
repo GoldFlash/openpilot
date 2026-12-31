@@ -1,4 +1,4 @@
-name: Sync upstream carrot-wip
+name: Sync upstream carrot-wip into william-wip
 on:
   schedule:
     - cron: '0 * * * *'
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: carrot-wip
+          ref: william-wip
           fetch-depth: 0
       - name: Sync with upstream
         env:
@@ -50,17 +50,17 @@ jobs:
           fi
           git add -A
           git commit -m "Sync upstream carrot-wip"
-          git push origin carrot-wip
+          git push origin william-wip
           # A push made with the default token does not trigger other
           # workflows, so dispatch the Onroad UI build explicitly to refresh
           # the fork prebuilt for the merged source.
-          if ! GH_TOKEN="$GITHUB_TOKEN" gh workflow run onroad-ui.yaml --repo "$GITHUB_REPOSITORY" --ref carrot-wip; then
+          if ! GH_TOKEN="$GITHUB_TOKEN" gh workflow run onroad-ui.yaml --repo "$GITHUB_REPOSITORY" --ref william-wip; then
             echo "gh dispatch failed; retrying through the REST API"
             code=$(curl -sS -o /tmp/dispatch-response.json -w '%{http_code}' -X POST \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/onroad-ui.yaml/dispatches" \
-              -d '{"ref":"carrot-wip"}')
+              -d '{"ref":"william-wip"}')
             echo "REST dispatch HTTP $code"
             cat /tmp/dispatch-response.json
             [ "$code" = "204" ]
