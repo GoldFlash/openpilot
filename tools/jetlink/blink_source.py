@@ -16,7 +16,7 @@ from blink_tbt import TbtBlinker, right_front_clear
 from blink_turn_location import observations as turn_observations, navigation_cancelled
 from blink_boundary import BoundaryEvents, vehicle_allowed as boundary_vehicle_allowed
 from blink_observation import ObservationSignals, LowSpeedOwnership, wire_hold, allowed as observation_allowed
-from blink_turn_journey import Travel
+from blink_turn_journey import Travel, early_distance
 from blink_display import Publisher
 from blink_feedback import ObservationFeedback
 from openpilot.selfdrive.controls.lib.desire_lib.indicator_feedback import TapEcho
@@ -183,7 +183,10 @@ def main(fd, ble=False, kick=False):
                               speed=cs.vEgo, angle=cs.steeringAngleDeg, heading=turn_heading(sm, now),
                               distance=sm['carrotMan'].xDistToTurn, position=position, target=target,
                               travel=travelled, use_travel=True,
-                              pressed=getattr(cs, 'steeringPressed', False), torque=getattr(cs, 'steeringTorque', 0.))
+                              pressed=getattr(cs, 'steeringPressed', False), torque=getattr(cs, 'steeringTorque', 0.),
+                              lead=early_distance(float(getattr(sm['carrotMan'], 'nRoadLimitSpeed', 0)), cs.vEgo),
+                              # Never take over a TBT lane change that already owns the lamp.
+                              lead_allowed=tbt.phase not in ('waiting', 'changing', 'finishing'))
     else:
       automatic.update(now, mode, False, 0., 'none', '', 'none', use_travel=True)
     # The ATC add-on lights the real right indicator. Its CAN feedback goes through the
