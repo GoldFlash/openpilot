@@ -10,35 +10,26 @@ START_TIMEOUT_SEC = 4.0
 MANEUVER_TIMEOUT_SEC = 15.0
 TBT_DISTANCE_MAX_M = 250.0
 INDICATOR_SPEED_MIN = 10 / 3.6
-# Lane lines and lane type drop out for a frame or two; rear/BSD gates never get this grace.
-PERCEPTION_GRACE_SEC = 0.3
-
-
-def candidate_parts(cs, model, nav, distance_limit=TBT_DISTANCE_MAX_M):
-  """(safety, perception): safety gates are strict; camera perception may flicker."""
-  meta = model.meta
-  try:
-    safety = (nav.xTurnInfo in (2, 4) and math.isfinite(nav.xDistToTurn) and
-              0 < nav.xDistToTurn <= distance_limit and
-              math.isfinite(cs.vEgo) and cs.vEgo >= INDICATOR_SPEED_MIN and
-              str(cs.gearShifter) == 'drive' and cs.canValid and not cs.trailerConnected and
-              not cs.steeringPressed and not cs.steerFaultTemporary and not cs.steerFaultPermanent and
-              cs.tbtRearInputsAvailable and not cs.tbtRightRearBlocked and
-              meta.laneChangeAvailableRight and
-              len(meta.desireState) >= 3 and meta.desireState[1] + meta.desireState[2] <= .1)
-    perception = (2.5 < meta.laneWidthRight < 5.0 and
-                  model.laneLineProbs[2] > .5 and model.laneLineProbs[3] > .5 and
-                  all(math.isfinite(model.roadEdges[1].y[i]) and
-                      model.roadEdges[1].y[i] - model.laneLines[2].y[i] >= 2.5 for i in (0, 4, 8)) and
-                  cs.rightLaneLine >= 0 and cs.rightLaneLine % 10 in (0, 5) and cs.rightLaneLine // 10 != 2)
-    return bool(safety), bool(perception)
-  except (AttributeError, IndexError, TypeError, ValueError):
-    return False, False
 
 
 def candidate(cs, model, nav, distance_limit=TBT_DISTANCE_MAX_M):
   """The ordinary maneuver controller remains responsible after lamp feedback."""
-  return all(candidate_parts(cs, model, nav, distance_limit))
+  meta = model.meta
+  try:
+    return (nav.xTurnInfo in (2, 4) and math.isfinite(nav.xDistToTurn) and
+            0 < nav.xDistToTurn <= distance_limit and
+            math.isfinite(cs.vEgo) and cs.vEgo >= INDICATOR_SPEED_MIN and
+            str(cs.gearShifter) == 'drive' and cs.canValid and not cs.trailerConnected and
+            not cs.steeringPressed and not cs.steerFaultTemporary and not cs.steerFaultPermanent and
+            cs.tbtRearInputsAvailable and not cs.tbtRightRearBlocked and
+            meta.laneChangeAvailableRight and 2.5 < meta.laneWidthRight < 5.0 and
+            model.laneLineProbs[2] > .5 and model.laneLineProbs[3] > .5 and
+            all(math.isfinite(model.roadEdges[1].y[i]) and
+                model.roadEdges[1].y[i] - model.laneLines[2].y[i] >= 2.5 for i in (0, 4, 8)) and
+            cs.rightLaneLine >= 0 and cs.rightLaneLine % 10 in (0, 5) and cs.rightLaneLine // 10 != 2 and
+            len(meta.desireState) >= 3 and meta.desireState[1] + meta.desireState[2] <= .1)
+  except (AttributeError, IndexError, TypeError, ValueError):
+    return False
 
 
 class TbtBlinker:
@@ -51,15 +42,6 @@ class TbtBlinker:
     self.last_time = None
     self.reason = 'idle'
     self.display_only = False
-    self.perception_lost = None
-
-  def admitted(self, now, cs, model, nav, distance_limit):
-    safety, perception = candidate_parts(cs, model, nav, distance_limit)
-    if not safety or perception:
-      self.perception_lost = None
-      return safety
-    self.perception_lost = now if self.perception_lost is None else self.perception_lost
-    return now - self.perception_lost <= PERCEPTION_GRACE_SEC
 
   def cancel(self, reason):
     self.phase, self.ready_since, self.reason = 'cancelled', None, reason
@@ -114,7 +96,7 @@ class TbtBlinker:
         return self.cancel('start_timeout')
       elif not front_clear:
         return self.cancel('front')
-      elif not self.admitted(now, cs, model, nav, distance_limit):
+      elif not candidate(cs, model, nav, distance_limit):
         return self.cancel('start')
       self.reason = self.phase
       return ('tbt_display' if self.display_only else 'lane', 'right')
@@ -129,13 +111,12 @@ class TbtBlinker:
       self.ready_since, self.reason = None, 'isolation'
       return None
     if ((state != 'off' and not preparing_right) or cs.leftBlinker or cs.rightBlinker or busy or
-        not front_clear or not self.admitted(now, cs, model, nav, distance_limit)):
+        not front_clear or not candidate(cs, model, nav, distance_limit)):
       self.ready_since = None
       self.reason = 'waiting_conditions'
       return None
     self.ready_since = now if self.ready_since is None else self.ready_since
-    # The grace bridges dropouts; the request itself starts on a full sample.
-    if now-self.ready_since < CONFIRM_SEC or self.perception_lost is not None:
+    if now-self.ready_since < CONFIRM_SEC:
       self.reason = 'confirming'
       return None
     self.phase, self.started, self.reason = 'waiting', now, 'trigger'

@@ -136,11 +136,11 @@ class AutomaticSignals:
     self.journey = TurnJourney()
 
   def update(self, now, mode, valid, cue, direction, atc_type, desire, lane=None, *, speed=0., angle=0., heading=0., distance=None, position=None, target=None,
-             travel=None, use_travel=False, pressed=False, torque=0., lead=None, lead_allowed=True):
+             travel=None, use_travel=False, pressed=False, torque=0.):
     if use_travel:
       result = self.journey.update(now, mode, valid, cue, direction, atc_type,
         travel=travel, distance=distance, speed=speed, angle=angle, heading=heading,
-        pressed=pressed, torque=torque, target=target, lead=lead, lead_allowed=lead_allowed)
+        pressed=pressed, torque=torque, target=target)
       self.direction = self.journey.active['direction'] if self.journey.active else None
       self.reason = self.journey.reason
       return result or (('lane', lane) if valid and lane in ('left', 'right') else None)
