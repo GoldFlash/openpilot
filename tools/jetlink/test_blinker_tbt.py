@@ -217,7 +217,7 @@ def test_real_lamp_feedback_uses_unchanged_desire_path(monkeypatch, native, faul
 @pytest.mark.parametrize('ordinary', ['none', 'turn', 'lane'])
 @pytest.mark.parametrize('atc,addon,torque,blocked,expected', [
   (1, True, 0, False, True), (2, True, 0, False, True),
-  (1, 350, 0, False, True), (1, 500, 0, False, True), (1, 2001, 0, False, False),
+  (1, 350, 0, False, True), (1, 500, 0, False, True), (1, 3251, 0, False, False),
   (1, False, 0, False, False), (2, False, 0, False, False),
   (0, True, 0, False, False), (3, True, 0, False, False), (4, True, 0, False, False),
   (1, True, 1, False, False), (2, True, 0, True, False),
@@ -448,7 +448,7 @@ def test_front_gap_must_stay_clear_during_confirmation_and_waiting():
 
 @pytest.mark.parametrize('limit,distance,expected', [(0,100,False),(250,250,True),(250,251,False),
   (300,300,True),(300,301,False),(350,325,True),(400,399,True),(400,401,False),(500,499,True),
-  (2000,2000,True),(2000,2000.1,False),(2001,100,False),(-1,100,False),(float('nan'),100,False)])
+  (2000,2000,True),(2000,2000.1,False),(3251,100,False),(-1,100,False),(float('nan'),100,False)])
 def test_configured_distance_window(limit, distance, expected):
   inputs = scene()
   inputs['distance_limit'] = limit

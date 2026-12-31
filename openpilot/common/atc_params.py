@@ -1,4 +1,5 @@
-RIGHT_LANE_CHANGE_MAX_M = 2000
+# About 2 miles; a 3+ lane move to a highway exit needs more than 2000 m.
+RIGHT_LANE_CHANGE_MAX_M = 3250
 RIGHT_LANE_CHANGE_LOCAL_MAX_M = 500
 
 
