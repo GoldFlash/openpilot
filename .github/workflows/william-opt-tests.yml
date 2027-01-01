@@ -1,0 +1,71 @@
+name: william-opt tests
+on:
+  push:
+    branches: ['william-opt']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: william-opt-tests-${{ github.sha }}
+  cancel-in-progress: true
+env:
+  GIT_LFS_SKIP_SMUDGE: '1'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  rust:
+    if: github.repository == 'GoldFlash/openpilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /*
+            !/device-inputs/
+            !/native-inputs/
+          sparse-checkout-cone-mode: false
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends capnproto
+          rustup toolchain install 1.94.0 --profile minimal --component rustfmt,clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: william-opt-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Format of the crates we change
+        working-directory: rust
+        run: cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-card -- --check
+      - name: Blink and desire tests
+        working-directory: rust
+        run: cargo test --locked -p openpilot-blink -p openpilot-desire
+      - name: Card nav turn tests
+        working-directory: rust
+        run: cargo test --locked -p openpilot-card --lib nav_turn
+      - name: Clippy of the crates we change
+        working-directory: rust
+        run: cargo clippy --locked -p openpilot-blink -p openpilot-desire --all-targets -- -D warnings
+  python:
+    if: github.repository == 'GoldFlash/openpilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          lfs: false
+          sparse-checkout: |
+            /*
+            !/device-inputs/
+            !/native-inputs/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - run: python -m pip install pytest==9.0.2
+      - name: Road-limit smoother
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --noconftest -c /dev/null openpilot/selfdrive/carrot/tests/test_road_limit_smoother.py
