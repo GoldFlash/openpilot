@@ -61,7 +61,13 @@ jobs:
           fi
       - name: Clippy of the crates we change
         working-directory: rust
-        run: cargo clippy --locked -p openpilot-blink -p openpilot-desire --all-targets -- -D warnings
+        run: |
+          set -o pipefail
+          if ! cargo clippy --locked -p openpilot-blink -p openpilot-desire --all-targets -- -D warnings 2>&1 | tee clippy.log; then
+            body=$(grep -v '^\s*Compiling\|^\s*Checking\|^\s*Downloaded\|^\s*Downloading' clippy.log | head -c 30000 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::warning title=clippy::$body"
+            exit 1
+          fi
   python:
     if: github.repository == 'GoldFlash/openpilot'
     runs-on: ubuntu-24.04
