@@ -448,6 +448,7 @@ mod tests {
                 angle: float(11),
                 pressed: f[12] == "1",
                 torque: float(13),
+                road_limit: 0.,
             };
             let out = nav.step(float(0), f[1] == "1", &view);
             assert_eq!(out.to_string(), f[14], "line {}", number + 1);

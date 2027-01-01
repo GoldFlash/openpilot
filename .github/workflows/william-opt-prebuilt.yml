@@ -90,6 +90,7 @@ jobs:
           EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
         run: |
           set -euo pipefail
+          trap 'echo "::error title=publish::line $LINENO: $BASH_COMMAND $(tail -c 1500 /tmp/gh.err 2>/dev/null | tr "\n" " ")"' ERR
           cd "$RUNNER_TEMP/out"
           checksum=$(sha256sum "$ZIP_20" | sha256sum | cut -d' ' -f1)
           test "$checksum" = "$EXPECTED_CHECKSUM"
@@ -98,11 +99,11 @@ jobs:
             echo "Leaving existing release $tag unchanged"
             exit 0
           fi
-          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref' 2>/tmp/gh.err)
           if grep -Fxq "refs/tags/$tag" <<<"$refs"; then
             echo "Refusing to reuse existing tag $tag" >&2
             exit 1
           fi
           gh release create "$tag" "$ZIP_20" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --latest=false --title "$tag" \
-            --notes "ARM64 binaries for $GITHUB_SHA (AGNOS 20.8-carrot-bt1)."
+            --notes "ARM64 binaries for $GITHUB_SHA (AGNOS 20.8-carrot-bt1)." 2>/tmp/gh.err
