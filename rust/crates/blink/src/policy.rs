@@ -311,6 +311,8 @@ pub struct AutomaticInput<'a> {
     pub travel: Option<(u64, f64)>,
     pub pressed: bool,
     pub torque: f64,
+    pub lead: Option<f64>,
+    pub lead_allowed: bool,
 }
 
 impl Default for AutomaticSignals {
@@ -343,6 +345,8 @@ impl AutomaticSignals {
             heading: i.heading,
             pressed: i.pressed,
             torque: i.torque,
+            lead: i.lead,
+            lead_allowed: i.lead_allowed,
         });
         self.direction = self.journey.active.as_ref().map(|a| a.direction);
         self.reason = self.journey.reason;

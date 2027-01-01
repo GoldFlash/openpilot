@@ -223,7 +223,9 @@ fn right_lane_change_distance_follows_atc_params() {
         (501, 500, 501),
         (2000, 500, 2000),
         (-1, 0, 0),
-        (2001, 0, 0),
+        (2001, 500, 2001),
+        (3250, 500, 3250),
+        (3251, 0, 0),
     ] {
         assert_eq!(
             right_lane_change_distance(stored, false, false),
@@ -267,4 +269,49 @@ fn fixed_250_metre_boundary() {
             TBT_DISTANCE_MAX_M
         ));
     }
+}
+
+#[test]
+fn highway_window_falls_back_to_a_fast_road_once_driven_fast() {
+    use super::tbt::HighwayFallback;
+    let mut h = HighwayFallback::default();
+    assert!(!h.update(false, 88., 40. / 3.6)); // not yet driven 50 km/h
+    assert!(h.update(false, 88., 55. / 3.6));
+    assert!(h.update(false, 88., 10. / 3.6)); // a jam keeps it
+    assert!(!h.update(false, 56., 60. / 3.6)); // the limit dropped
+    assert!(!h.update(false, 88., 20. / 3.6));
+    assert!(h.update(true, 0., 0.)); // an explicit motorway always counts
+}
+
+#[test]
+fn perception_grace_never_covers_safety() {
+    let mut t = TbtBlinker::default();
+    assert!(t.admitted_parts(0., true, true));
+    assert!(t.admitted_parts(0.1, true, false));
+    assert!(t.admitted_parts(0.39, true, false));
+    assert!(!t.admitted_parts(0.41, true, false));
+    assert!(t.admitted_parts(0.5, true, true));
+    assert!(!t.admitted_parts(0.55, false, true));
+}
+
+#[test]
+fn a_short_lane_line_dropout_does_not_cancel_a_waiting_change() {
+    let (mut t, mut s) = (TbtBlinker::default(), scene());
+    let mut now = 10.;
+    let mut out = None;
+    for _ in 0..30 {
+        now += 0.05;
+        out = step(&mut t, &s, now);
+    }
+    assert!(out.is_some() && t.phase == "waiting", "{}", t.phase);
+    s.model.lane_line_probs[3] = 0.1;
+    for _ in 0..4 {
+        now += 0.05;
+        assert!(step(&mut t, &s, now).is_some(), "{}", t.reason);
+    }
+    for _ in 0..4 {
+        now += 0.05;
+        step(&mut t, &s, now);
+    }
+    assert_eq!(t.phase, "cancelled");
 }

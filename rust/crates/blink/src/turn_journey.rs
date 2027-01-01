@@ -2,6 +2,38 @@
 //! evidence. Port of carrot's `tools/jetlink/blink_turn_journey.py`.
 use super::Side;
 
+/// Lamp lead cap (m).
+pub const EARLY_MAX_M: f64 = 300.;
+/// Navigation withdrawing an early turn this long before the corner cancels it.
+pub const EARLY_CANCEL_SEC: f64 = 1.0;
+
+/// Lamp lead: an assumed turn-lane length for the road, plus 3 s of travel.
+///
+/// Turn lanes measured on the owner's routes: about 65 m on a 40 km/h road and
+/// 200 m on a 60 km/h road. Lamp only; steering keeps its own ATC distances.
+pub fn early_distance(limit_kph: f64, speed: f64) -> Option<f64> {
+    if !(limit_kph.is_finite() && speed.is_finite()) || limit_kph <= 0. {
+        return None;
+    }
+    let lane = 70. + (200. - 70.) * ((limit_kph - 40.) / 20.).clamp(0., 1.);
+    Some((lane + 3. * (limit_kph / 3.6).max(speed)).clamp(30., EARLY_MAX_M))
+}
+
+/// Turn direction of an ATC item (never a fork).
+pub fn atc_direction(atc_type: &str) -> Option<Side> {
+    [Side::Left, Side::Right].into_iter().find(|side| {
+        let name = side.name();
+        [
+            format!("turn {name}"),
+            format!("atc {name}"),
+            format!("turn {name} prepare"),
+            format!("atc {name} prepare"),
+        ]
+        .iter()
+        .any(|item| item == atc_type)
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct Travel {
     previous: Option<(f64, f64)>,
@@ -58,6 +90,9 @@ pub struct Active {
     pub entered: bool,
     centred: Option<f64>,
     peak_angle: f64,
+    /// Started from navigation ahead of the turn lane, not from the audio cue.
+    pub early: bool,
+    mismatch: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -68,6 +103,8 @@ pub struct TurnJourney {
     pub pending: Option<(Side, f64)>,
     pub reason: &'static str,
     pub cancelled_until: f64,
+    /// `(epoch, turn)` of the last completed turn, so it is not led again.
+    finished: Option<(u64, f64)>,
 }
 
 pub struct JourneyInput<'a> {
@@ -84,6 +121,10 @@ pub struct JourneyInput<'a> {
     pub heading: Option<f64>,
     pub pressed: bool,
     pub torque: f64,
+    /// Lamp lead distance (m); `None` leaves only the audio cue.
+    pub lead: Option<f64>,
+    /// False while a TBT lane change owns the lamp.
+    pub lead_allowed: bool,
 }
 
 impl TurnJourney {
@@ -101,6 +142,7 @@ impl TurnJourney {
         distance: f64,
         travel: (u64, f64),
         heading: f64,
+        early: bool,
     ) {
         self.active = Some(Active {
             direction,
@@ -113,6 +155,8 @@ impl TurnJourney {
             entered: false,
             centred: None,
             peak_angle: 0.,
+            early,
+            mismatch: None,
         });
         self.reason = "approach";
     }
@@ -151,7 +195,44 @@ impl TurnJourney {
                     self.pending = Some((direction, next_turn));
                 }
             } else {
-                self.start(i.now, direction, distance, travel, heading);
+                self.start(i.now, direction, distance, travel, heading, false);
+            }
+        }
+        // Light the lamp ahead of the turn lane from navigation alone. This only
+        // starts the lamp hold; ATC steering keeps its own admission and distances.
+        let side = atc_direction(i.atc_type);
+        if let (true, true, Some(side), Some(lead), Some(distance)) =
+            (self.active.is_none(), i.lead_allowed, side, i.lead, i.distance)
+        {
+            let done = self.finished.is_some_and(|(epoch, turn)| {
+                epoch == travel.0 && (travel.1 + distance - turn).abs() < 30.
+            });
+            if lead.is_finite()
+                && distance.is_finite()
+                && 0. < distance
+                && distance <= lead
+                && i.now >= self.cancelled_until
+                && !done
+            {
+                self.start(i.now, side, distance, travel, heading, true);
+            }
+        }
+        if let Some(a) = &mut self.active {
+            if a.early && !a.entered && travel.1 < a.turn - 10. {
+                if side == Some(a.direction) {
+                    a.mismatch = None;
+                    // Follow navigation's distance until the corner (reroutes, GPS drift).
+                    if let Some(d) = i.distance.filter(|d| d.is_finite() && *d > 0.) {
+                        a.turn = travel.1 + d;
+                        a.end = a.turn + 30.;
+                    }
+                } else {
+                    let since = *a.mismatch.get_or_insert(i.now);
+                    if i.now - since >= EARLY_CANCEL_SEC {
+                        self.reset("navigation");
+                        return None;
+                    }
+                }
             }
         }
         let Some(a) = &mut self.active else {
@@ -190,15 +271,27 @@ impl TurnJourney {
         let complete = a.centred.is_some_and(|since| i.now - since >= 0.4);
         // Only a turn with measured rotation and selected-side steering ends
         // on wheel return; approach waits must not end at a straight wheel.
-        let returned =
-            a.entered && a.peak_angle > 30. && i.angle.abs() <= 20. && i.speed >= 1. / 3.6;
+        // Like a stalk's self-cancel, finish once the wheel has unwound to a
+        // third of its peak (at least within 20 degrees) while moving.
+        let returned = a.entered
+            && a.peak_angle > 30.
+            && i.angle.abs() <= 20f64.max(a.peak_angle / 3.)
+            && i.speed >= 1. / 3.6;
         let expired = travel.1 >= a.end && (complete || travel.1 >= a.end + 30.);
         if returned || expired {
+            self.finished = Some((a.epoch, a.turn));
             self.active = None;
             self.reason = "completed";
             if let Some((next_direction, next_turn)) = self.pending.take() {
                 if next_turn - travel.1 > -30. && next_turn - travel.1 <= 250. {
-                    self.start(i.now, next_direction, next_turn - travel.1, travel, heading);
+                    self.start(
+                        i.now,
+                        next_direction,
+                        next_turn - travel.1,
+                        travel,
+                        heading,
+                        false,
+                    );
                 }
             }
         }
@@ -213,5 +306,130 @@ impl TurnJourney {
         self.active = None;
         self.pending = None;
         self.reason = reason;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lead_distance_follows_turn_lane_length_and_speed() {
+        let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1e-9;
+        assert!(near(early_distance(40., 9.7), 70. + 3. * 40. / 3.6));
+        assert!(near(early_distance(60., 17.5), 200. + 3. * 17.5));
+        assert!(near(early_distance(50., 25.), 135. + 75.));
+        assert!(near(early_distance(130., 30.), 300.));
+        assert!(early_distance(0., 10.).is_none() && early_distance(f64::NAN, 10.).is_none());
+    }
+
+    #[test]
+    fn only_turn_items_lead_never_forks() {
+        assert_eq!(atc_direction("atc left"), Some(Side::Left));
+        assert_eq!(atc_direction("turn right prepare"), Some(Side::Right));
+        for item in ["fork left", "fork right prepare", "", "straight"] {
+            assert_eq!(atc_direction(item), None, "{item}");
+        }
+    }
+
+    struct J(TurnJourney);
+    impl J {
+        fn new() -> Self {
+            let mut j = J(TurnJourney::new());
+            j.step(0., "", 999., 0., true, 0., 0.);
+            j
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn step(
+            &mut self,
+            now: f64,
+            atc: &str,
+            distance: f64,
+            travel: f64,
+            allowed: bool,
+            angle: f64,
+            heading: f64,
+        ) -> Option<Side> {
+            self.0.update(JourneyInput {
+                now,
+                mode: 2,
+                valid: true,
+                cue: 0.,
+                direction: None,
+                atc_type: atc,
+                travel: Some((0, travel)),
+                distance: Some(distance),
+                speed: 10.,
+                angle,
+                heading: Some(heading),
+                pressed: false,
+                torque: 0.,
+                lead: Some(150.),
+                lead_allowed: allowed,
+            })
+        }
+    }
+
+    #[test]
+    fn lamp_starts_at_lead_distance_without_an_audio_cue() {
+        let mut j = J::new();
+        assert_eq!(j.step(1., "atc left", 160., 0., true, 0., 0.), None);
+        assert_eq!(j.step(2., "atc left", 149., 11., true, 0., 0.), Some(Side::Left));
+        let a = j.0.active.as_ref().unwrap();
+        assert!(a.early && a.turn == 160.);
+    }
+
+    #[test]
+    fn forks_other_items_and_a_running_tbt_change_do_not_lead() {
+        for atc in ["fork right", "straight", ""] {
+            assert_eq!(J::new().step(1., atc, 100., 0., true, 0., 0.), None, "{atc}");
+        }
+        assert_eq!(J::new().step(1., "atc right", 100., 0., false, 0., 0.), None);
+    }
+
+    #[test]
+    fn navigation_withdrawal_cancels_before_the_corner_but_tolerates_a_blip() {
+        let mut j = J::new();
+        assert!(j.step(1., "atc right", 120., 0., true, 0., 0.).is_some());
+        assert!(j.step(1.5, "", 999., 5., true, 0., 0.).is_some());
+        assert!(j.step(1.6, "atc right", 110., 10., true, 0., 0.).is_some());
+        assert!(j.step(2.0, "none", 999., 14., true, 0., 0.).is_some());
+        assert_eq!(j.step(3.1, "none", 999., 25., true, 0., 0.), None);
+        assert_eq!(j.0.reason, "navigation");
+    }
+
+    #[test]
+    fn completed_turn_is_not_restarted_but_the_next_turn_leads() {
+        let mut j = J::new();
+        assert!(j.step(1., "atc left", 100., 0., true, 0., 0.).is_some());
+        assert!(j.step(5., "turn left", 5., 95., true, 120., -1.).is_some());
+        assert_eq!(j.step(6., "turn left", 1., 99., true, 30., -1.6), None);
+        assert_eq!(j.0.reason, "completed");
+        assert_eq!(j.step(6.1, "turn left", 1., 99.2, true, 0., -1.6), None);
+        assert_eq!(j.step(7., "atc right", 66., 105., true, 0., -1.6), Some(Side::Right));
+    }
+
+    #[test]
+    fn no_lead_keeps_the_audio_cue_only() {
+        let mut j = TurnJourney::new();
+        let input = |now: f64, atc: &'static str| JourneyInput {
+            now,
+            mode: 2,
+            valid: true,
+            cue: 0.,
+            direction: None,
+            atc_type: atc,
+            travel: Some((0, now * 10.)),
+            distance: Some(100.),
+            speed: 10.,
+            angle: 0.,
+            heading: Some(0.),
+            pressed: false,
+            torque: 0.,
+            lead: None,
+            lead_allowed: true,
+        };
+        j.update(input(0., ""));
+        assert_eq!(j.update(input(0.1, "atc left")), None);
     }
 }

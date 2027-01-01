@@ -13,7 +13,7 @@
 //! measured turn, on a driver counter-steer, or 30-60 m past a turn that was
 //! never taken.
 use crate::blink::{
-    turn_journey::{JourneyInput, Travel, TurnJourney},
+    turn_journey::{early_distance, JourneyInput, Travel, TurnJourney},
     Side,
 };
 use openpilot_cereal::{car_capnp::car_state, log_capnp::event};
@@ -33,6 +33,8 @@ struct View {
     direction: Option<Side>,
     atc_type: String,
     distance: f64,
+    /// carrotMan road speed limit (km/h), 0 when unknown.
+    road_limit: f64,
     heading: Option<f64>,
     speed: f64,
     /// Standing in D.
@@ -103,6 +105,9 @@ impl NavTurn {
             heading: view.heading,
             pressed: view.pressed,
             torque: view.torque,
+            // Lamp ahead of the turn lane; steering is not touched here.
+            lead: early_distance(view.road_limit, view.speed),
+            lead_allowed: true,
         });
         match turn {
             Some(Side::Left) => 3,
@@ -163,6 +168,7 @@ fn look(
     };
     view.atc_type = carrot.get_atc_type().ok()?.to_str().ok()?.to_owned();
     view.distance = f64::from(carrot.get_x_dist_to_turn());
+    view.road_limit = f64::from(carrot.get_n_road_limit_speed());
     // The phone's route ended or the car left it (`navigation_cancelled`).
     let cancelled = match fresh("carrotNavi", 1.5) {
         Some(event::Which::CarrotNavi(Ok(navi))) => {

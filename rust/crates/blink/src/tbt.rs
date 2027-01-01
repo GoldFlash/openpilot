@@ -11,11 +11,39 @@ pub const START_TIMEOUT_SEC: f64 = 4.0;
 pub const MANEUVER_TIMEOUT_SEC: f64 = 15.0;
 pub const TBT_DISTANCE_MAX_M: f64 = 250.0;
 /// carrot bd6e53745 `atc_params`: the setting's maximum, and the cap used
-/// unless the road is a confirmed motorway/expressway.
-pub const RIGHT_LANE_CHANGE_MAX_M: i32 = 2000;
+/// unless the road is a confirmed motorway/expressway. About 2 miles: a move
+/// across three or more lanes to a highway exit needs more than 2000 m.
+pub const RIGHT_LANE_CHANGE_MAX_M: i32 = 3250;
 pub const RIGHT_LANE_CHANGE_LOCAL_MAX_M: i32 = 500;
 pub const INDICATOR_SPEED_MIN: f64 = 10. / 3.6;
 const LANE_CHANGE_SPEED_MIN: f64 = 30. / 3.6;
+/// Lane lines and lane type drop out for a frame or two; rear/BSD gates never get this grace.
+pub const PERCEPTION_GRACE_SEC: f64 = 0.3;
+
+/// Without a fresh motorway category a road whose speed limit is 80 km/h
+/// (50 mph) or more counts as a highway for the right lane-change window once
+/// the car has driven 50 km/h on it (Carrot Google Maps often sends no road
+/// class). It stays one through jams while the limit stays, and ends when the
+/// limit drops. The speed condition keeps a stale limit left over after an
+/// exit from widening the window on slow local streets.
+pub const HIGHWAY_FALLBACK_LIMIT_KPH: f64 = 80.;
+pub const HIGHWAY_FALLBACK_MIN_KPH: f64 = 50.;
+
+#[derive(Debug, Default)]
+pub struct HighwayFallback {
+    on: bool,
+}
+
+impl HighwayFallback {
+    pub fn update(&mut self, motorway: bool, road_limit_kph: f64, v_ego: f64) -> bool {
+        if !(road_limit_kph.is_finite() && road_limit_kph >= HIGHWAY_FALLBACK_LIMIT_KPH) {
+            self.on = false;
+        } else if v_ego.is_finite() && v_ego * 3.6 >= HIGHWAY_FALLBACK_MIN_KPH {
+            self.on = true;
+        }
+        motorway || self.on
+    }
+}
 
 /// Vehicle inputs only the TBT trigger reads.
 #[derive(Clone, Copy, Debug, Default)]
@@ -52,14 +80,15 @@ pub fn right_lane_change_distance(setting: i32, highway: bool, stock_navi: bool)
     }
 }
 
-pub fn candidate(
+/// `(safety, perception)`: safety gates are strict; camera perception may flicker.
+pub fn candidate_parts(
     car: &Car,
     tbt: TbtCar,
     model: &Model,
     meta: &Meta,
     nav: &Nav,
     limit: f64,
-) -> bool {
+) -> (bool, bool) {
     let edges_ok =
         [0, 4, 8].iter().all(
             |&i| match (model.road_edges[1].get(i), model.lane_lines[2].get(i)) {
@@ -67,7 +96,7 @@ pub fn candidate(
                 _ => false,
             },
         );
-    matches!(nav.turn_info, 2 | 4)
+    let safety = matches!(nav.turn_info, 2 | 4)
         && nav.distance.is_finite()
         && 0. < nav.distance
         && nav.distance <= limit
@@ -82,15 +111,28 @@ pub fn candidate(
         && tbt.rear_inputs_available
         && !tbt.right_rear_blocked
         && meta.lane_change_available_right
-        && 2.5 < meta.lane_width_right
+        && model.desire_state[1] + model.desire_state[2] <= 0.1;
+    let perception = 2.5 < meta.lane_width_right
         && meta.lane_width_right < 5.0
         && model.lane_line_probs[2] > 0.5
         && model.lane_line_probs[3] > 0.5
         && edges_ok
         && car.right_lane_line >= 0
         && matches!(car.right_lane_line % 10, 0 | 5)
-        && car.right_lane_line / 10 != 2
-        && model.desire_state[1] + model.desire_state[2] <= 0.1
+        && car.right_lane_line / 10 != 2;
+    (safety, perception)
+}
+
+pub fn candidate(
+    car: &Car,
+    tbt: TbtCar,
+    model: &Model,
+    meta: &Meta,
+    nav: &Nav,
+    limit: f64,
+) -> bool {
+    let (safety, perception) = candidate_parts(car, tbt, model, meta, nav, limit);
+    safety && perception
 }
 
 pub struct TbtInput<'a> {
@@ -118,6 +160,7 @@ pub struct TbtBlinker {
     last_time: Option<f64>,
     pub reason: &'static str,
     display_only: bool,
+    perception_lost: Option<f64>,
 }
 
 impl Default for TbtBlinker {
@@ -131,6 +174,7 @@ impl Default for TbtBlinker {
             last_time: None,
             reason: "idle",
             display_only: false,
+            perception_lost: None,
         }
     }
 }
@@ -138,6 +182,32 @@ impl Default for TbtBlinker {
 type Request = Option<(&'static str, super::Side)>;
 
 impl TbtBlinker {
+    /// Safety must hold now; perception may be missing for up to
+    /// [`PERCEPTION_GRACE_SEC`].
+    pub fn admitted_parts(&mut self, now: f64, safety: bool, perception: bool) -> bool {
+        if !safety || perception {
+            self.perception_lost = None;
+            return safety;
+        }
+        let since = *self.perception_lost.get_or_insert(now);
+        now - since <= PERCEPTION_GRACE_SEC
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admitted(
+        &mut self,
+        now: f64,
+        car: &Car,
+        tbt: TbtCar,
+        model: &Model,
+        meta: &Meta,
+        nav: &Nav,
+        limit: f64,
+    ) -> bool {
+        let (safety, perception) = candidate_parts(car, tbt, model, meta, nav, limit);
+        self.admitted_parts(now, safety, perception)
+    }
+
     fn cancel(&mut self, reason: &'static str) -> Request {
         self.phase = "cancelled";
         self.ready_since = None;
@@ -244,7 +314,7 @@ impl TbtBlinker {
                 return self.cancel("start_timeout");
             } else if !i.front_clear {
                 return self.cancel("front");
-            } else if !candidate(car, i.tbt, model, meta, nav, i.distance_limit) {
+            } else if !self.admitted(i.now, car, i.tbt, model, meta, nav, i.distance_limit) {
                 return self.cancel("start");
             }
             self.reason = self.phase;
@@ -270,14 +340,15 @@ impl TbtBlinker {
             || car.right_blinker
             || i.busy
             || !i.front_clear
-            || !candidate(car, i.tbt, model, meta, nav, i.distance_limit)
+            || !self.admitted(i.now, car, i.tbt, model, meta, nav, i.distance_limit)
         {
             self.ready_since = None;
             self.reason = "waiting_conditions";
             return None;
         }
         let since = *self.ready_since.get_or_insert(i.now);
-        if i.now - since < CONFIRM_SEC {
+        // The grace bridges dropouts; the request itself starts on a full sample.
+        if i.now - since < CONFIRM_SEC || self.perception_lost.is_some() {
             self.reason = "confirming";
             return None;
         }

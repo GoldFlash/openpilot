@@ -93,6 +93,7 @@ pub struct Worker {
     travel: Travel,
     remote: Remote,
     tbt: TbtBlinker,
+    highway_window: crate::tbt::HighwayFallback,
     observation: ObservationSignals,
     low_speed: LowSpeedOwnership,
     display: Publisher,
@@ -222,6 +223,7 @@ impl Worker {
             travel: Travel::default(),
             remote: Remote::default(),
             tbt: TbtBlinker::default(),
+            highway_window: crate::tbt::HighwayFallback::default(),
             observation: ObservationSignals::new(journal),
             low_speed: LowSpeedOwnership::default(),
             display: Publisher::default(),
@@ -378,6 +380,12 @@ impl Worker {
                 travel: travelled,
                 pressed: cs.get_steering_pressed(),
                 torque: f64::from(cs.get_steering_torque()),
+                lead: crate::turn_journey::early_distance(
+                    f64::from(cm.get_n_road_limit_speed()),
+                    f64::from(cs.get_v_ego()),
+                ),
+                // Never take over a TBT lane change that already owns the lamp.
+                lead_allowed: !matches!(self.tbt.phase, "waiting" | "changing" | "finishing"),
             });
         } else {
             self.automatic.update(AutomaticInput {
@@ -395,6 +403,8 @@ impl Worker {
                 travel: None,
                 pressed: false,
                 torque: 0.,
+                lead: None,
+                lead_allowed: true,
             });
         }
         // The ATC add-on lights the real right indicator; its CAN feedback
@@ -408,6 +418,12 @@ impl Worker {
                 _ => None,
             })
             .is_some_and(|plan| plan.get_signal_detection_suspended());
+        let road_limit = carrot
+            .filter(|_| auto_fresh)
+            .map_or(0., |cm| f64::from(cm.get_n_road_limit_speed()));
+        let highway =
+            self.highway_window
+                .update(highway, road_limit, f64::from(cs.get_v_ego()));
         // Stock-navi ATC guidance with VehicleNaviAtcSeparateSettings uses its
         // own mode and distance.
         let stock_atc = auto_fresh
