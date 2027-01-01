@@ -8,7 +8,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from openpilot.common.atc_params import right_lane_change_distance
-from openpilot.selfdrive.carrot.signal_road_policy import signal_detection_suspended as confirmed_highway
+from openpilot.selfdrive.carrot.signal_road_policy import navi_motorway
+from blink_pause import PauseGate, guidance_of, cancel_pressed, HighwayFallback, carrot_man_of
 from blink_protocol import LIMIT, encode, finite, fresh
 from blink_policy import Policy, AutomaticSignals
 from blink_voice import VoiceLaneSignal
@@ -104,6 +105,11 @@ def main(fd, ble=False, kick=False):
   sock.setblocking(False)
   sm = messaging.SubMaster(['carState', 'carControl', 'selfdriveState', 'pandaStates', 'modelV2', 'carrotMan', 'livePose', 'radarState',
                              'gpsLocation', 'gpsLocationExternal', 'carrotNavi'])
+  # Unconflated carState only for cruise Pause presses: a 100 Hz press can fall between
+  # two samples of this 20 Hz loop.
+  button_sock = messaging.sub_sock("carState", conflate=False) if hasattr(messaging, "sub_sock") else None
+  pause_gate = PauseGate()
+  highway_window = HighwayFallback()
   events = Events(time.monotonic())
   trial_until = 0.
   last_trial = None
@@ -165,7 +171,9 @@ def main(fd, ble=False, kick=False):
     mode = params.get_int('AutoBlinkerControl')
     mode = mode if mode in (0, 1, 2) else 0
     # Physical lever and explicit Bluetooth taps/holds keep their normal behavior.
-    auto_paused = getattr(cs, 'cruiseCancelState', False)
+    pause_pressed = button_sock is not None and any(cancel_pressed(m.carState.buttonEvents) for m in messaging.drain_sock(button_sock))
+    auto_paused = pause_gate.update(getattr(cs, 'cruiseCancelState', False), pause_pressed, guidance_of(carrot_man_of(sm)),
+                                  lamp_on=bool(cs.leftBlinker or cs.rightBlinker or policy.hold is not None))
     auto_fresh = all(k in sm.services and sm.valid[k] and sm.alive[k] and
                      fresh(sm.recv_time[k], now, 1.0 if k == 'carrotMan' and automatic.direction else .35)
                      for k in ('modelV2', 'carrotMan'))
@@ -191,12 +199,16 @@ def main(fd, ble=False, kick=False):
       automatic.update(now, mode, False, 0., 'none', '', 'none', use_travel=True)
     # The ATC add-on lights the real right indicator. Its CAN feedback goes through the
     # unchanged driver-blinker lane-change path; no LANECHANGE command is sent.
-    # The shared road policy requires an explicit, fresh motorway/expressway
-    # category. Missing road class or lane count alone never extends the window.
+    # An explicit, fresh motorway/expressway category from the app wins. Without one
+    # (Carrot Google Maps often sends none) a speed limit of 80 km/h or more, once driven
+    # at 50 km/h or faster, counts as a highway for this window only (blink_pause.py);
+    # traffic-signal policy keeps the strict rule.
     stock_atc_settings = (auto_fresh and getattr(sm['carrotMan'], 'vehicleNaviAtcActive', False) and
                           params.get_bool('VehicleNaviAtcSeparateSettings'))
     atc_mode = params.get_int('VehicleNaviAtcMode' if stock_atc_settings else 'AutoTurnControl')
-    tbt_distance = right_lane_change_distance(params, highway=confirmed_highway(sm, now), stock_navi=stock_atc_settings)
+    car_motorway = bool(cs.canValid and getattr(cs, 'naviMotorway', False))
+    highway = highway_window.update(navi_motorway(sm, now), car_motorway, getattr(carrot_man_of(sm), 'nRoadLimitSpeed', 0), cs.vEgo)
+    tbt_distance = right_lane_change_distance(params, highway=highway, stock_navi=stock_atc_settings)
     tbt_enabled = mode == 2 and atc_mode in (1, 2) and tbt_distance > 0
     front_clear = (tbt_enabled and front_radar_available and 'radarState' in sm.services and sm.valid['radarState'] and
                    sm.alive['radarState'] and fresh(sm.recv_time['radarState'], now, .35) and

@@ -1116,10 +1116,14 @@ def test_maneuver_classifier_imminent_urban_atc_turn_without_wide_edge():
     dist_to_edge_far=1.8,  # urban curb <= 4.0m
     lane_exist_count=SimpleNamespace(counter=0),
   )
-  # Beyond 20m -> still waits for edge_far > 4.0
-  assert classify_maneuver_type(2, cs, side, False, "turn right", "lane_change", atc_dist=30.0) == "lane_change"
-  # Within 20m in outer turn lane at turn speed -> transitions directly to "turn"
+  # Beyond 40m -> still waits for edge_far > 4.0
+  assert classify_maneuver_type(2, cs, side, False, "turn right", "lane_change", atc_dist=45.0) == "lane_change"
+  # Within 40m in outer turn lane at turn speed -> transitions directly to "turn" (torque-steered cars start early)
+  assert classify_maneuver_type(2, cs, side, False, "turn right", "lane_change", atc_dist=38.0) == "turn"
   assert classify_maneuver_type(2, cs, side, False, "turn right", "lane_change", atc_dist=18.0) == "turn"
+  # Approaching faster than turn speed -> keeps waiting
+  fast = SimpleNamespace(vEgo=45.0 / 3.6, aEgo=-1.5)
+  assert classify_maneuver_type(2, fast, side, False, "turn right", "lane_change", atc_dist=30.0) == "lane_change"
   # If another lane still exists on the turn side -> does not skip lane change
   side.lane_available = True
   assert classify_maneuver_type(2, cs, side, False, "turn right", "lane_change", atc_dist=18.0) == "lane_change"
