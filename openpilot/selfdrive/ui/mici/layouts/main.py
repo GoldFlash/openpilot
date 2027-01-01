@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoad
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.b1_badge import draw as draw_b1_badge
+from openpilot.selfdrive.ui.screen_record_auto import AutoRecord
 from openpilot.selfdrive.ui.widgets.carrot_web_dialog import CarrotWebDialog
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
 from openpilot.system.ui.widgets import Widget
@@ -25,6 +26,7 @@ class MiciMainLayout(Scroller):
 
     self._prev_onroad = False
     self._prev_standstill = False
+    self._auto_record = AutoRecord()
     self._onroad_time_delay: float | None = None
     self._setup = False
 
@@ -159,7 +161,9 @@ class MiciMainLayout(Scroller):
       # offroad: immediately scroll to home, but don't pop nav stack (can stay in settings)
       if ui_state.started:
         self._onroad_time_delay = rl.get_time()
+        self._auto_record.on_onroad()
       else:
+        self._auto_record.on_offroad()
         self._scroll_to(self._home_layout)
 
     # FIXME: these two pops can interrupt user interacting in the settings
@@ -185,6 +189,11 @@ class MiciMainLayout(Scroller):
 
     # When car leaves standstill, pop nav stack and scroll to onroad
     CS = ui_state.sm["carState"]
+
+    # 시동 뒤 처음 D/R 이 되면 화면 녹화를 켠다 (끄기: auto_record.json 의 enabled false)
+    if ui_state.started and self._auto_record.should_start(CS.gearShifter):
+      ui_state.params.put_bool_nonblocking("ScreenRecord", True)
+    self._auto_record.maybe_trim(rl.get_time())
     if not CS.standstill and self._prev_standstill:
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     self._prev_standstill = CS.standstill
