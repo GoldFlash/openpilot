@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prebuilt_bundle as bundle
 
 ROOT = Path(__file__).resolve().parents[2]
-REPO = 'ajouatom/openpilot'
+REPO = 'GoldFlash/openpilot'  
 AGNOS = '20.8-carrot-bt1'
 RESERVE = 2 << 30
 LOCAL_BUILD, OFFLINE, NO_SPACE = 10, 11, 12
