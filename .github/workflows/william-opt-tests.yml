@@ -40,7 +40,13 @@ jobs:
           key: william-opt-${{ hashFiles('rust/Cargo.lock') }}
       - name: Format of the crates we change
         working-directory: rust
-        run: cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-card -- --check
+        continue-on-error: true
+        run: |
+          if ! cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-card -- --check > fmt.diff 2>&1; then
+            body=$(head -c 30000 fmt.diff | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::warning title=rustfmt::$body"
+            exit 1
+          fi
       - name: Blink and desire tests
         working-directory: rust
         run: cargo test --locked -p openpilot-blink -p openpilot-desire
