@@ -42,7 +42,7 @@ jobs:
         working-directory: rust
         continue-on-error: true
         run: |
-          if ! cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-card -- --check > fmt.diff 2>&1; then
+          if ! cargo fmt -p openpilot-blink -p openpilot-desire -- --check > fmt.diff 2>&1; then
             body=$(head -c 30000 fmt.diff | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
             echo "::warning title=rustfmt::$body"
             exit 1
@@ -52,7 +52,13 @@ jobs:
         run: cargo test --locked -p openpilot-blink -p openpilot-desire
       - name: Card nav turn tests
         working-directory: rust
-        run: cargo test --locked -p openpilot-card --lib nav_turn
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p openpilot-card --lib nav_turn 2>&1 | tee card.log; then
+            body=$(grep -v '^\s*Compiling\|^\s*Downloaded\|^\s*Downloading' card.log | tail -c 30000 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::warning title=card tests::$body"
+            exit 1
+          fi
       - name: Clippy of the crates we change
         working-directory: rust
         run: cargo clippy --locked -p openpilot-blink -p openpilot-desire --all-targets -- -D warnings

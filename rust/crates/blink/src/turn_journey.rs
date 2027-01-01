@@ -201,9 +201,13 @@ impl TurnJourney {
         // Light the lamp ahead of the turn lane from navigation alone. This only
         // starts the lamp hold; ATC steering keeps its own admission and distances.
         let side = atc_direction(i.atc_type);
-        if let (true, true, Some(side), Some(lead), Some(distance)) =
-            (self.active.is_none(), i.lead_allowed, side, i.lead, i.distance)
-        {
+        if let (true, true, Some(side), Some(lead), Some(distance)) = (
+            self.active.is_none(),
+            i.lead_allowed,
+            side,
+            i.lead,
+            i.distance,
+        ) {
             let done = self.finished.is_some_and(|(epoch, turn)| {
                 epoch == travel.0 && (travel.1 + distance - turn).abs() < 30.
             });
@@ -374,7 +378,10 @@ mod tests {
     fn lamp_starts_at_lead_distance_without_an_audio_cue() {
         let mut j = J::new();
         assert_eq!(j.step(1., "atc left", 160., 0., true, 0., 0.), None);
-        assert_eq!(j.step(2., "atc left", 149., 11., true, 0., 0.), Some(Side::Left));
+        assert_eq!(
+            j.step(2., "atc left", 149., 11., true, 0., 0.),
+            Some(Side::Left)
+        );
         let a = j.0.active.as_ref().unwrap();
         assert!(a.early && a.turn == 160.);
     }
@@ -382,9 +389,16 @@ mod tests {
     #[test]
     fn forks_other_items_and_a_running_tbt_change_do_not_lead() {
         for atc in ["fork right", "straight", ""] {
-            assert_eq!(J::new().step(1., atc, 100., 0., true, 0., 0.), None, "{atc}");
+            assert_eq!(
+                J::new().step(1., atc, 100., 0., true, 0., 0.),
+                None,
+                "{atc}"
+            );
         }
-        assert_eq!(J::new().step(1., "atc right", 100., 0., false, 0., 0.), None);
+        assert_eq!(
+            J::new().step(1., "atc right", 100., 0., false, 0., 0.),
+            None
+        );
     }
 
     #[test]
@@ -406,7 +420,10 @@ mod tests {
         assert_eq!(j.step(6., "turn left", 1., 99., true, 30., -1.6), None);
         assert_eq!(j.0.reason, "completed");
         assert_eq!(j.step(6.1, "turn left", 1., 99.2, true, 0., -1.6), None);
-        assert_eq!(j.step(7., "atc right", 66., 105., true, 0., -1.6), Some(Side::Right));
+        assert_eq!(
+            j.step(7., "atc right", 66., 105., true, 0., -1.6),
+            Some(Side::Right)
+        );
     }
 
     #[test]

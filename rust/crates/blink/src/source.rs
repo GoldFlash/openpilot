@@ -421,9 +421,9 @@ impl Worker {
         let road_limit = carrot
             .filter(|_| auto_fresh)
             .map_or(0., |cm| f64::from(cm.get_n_road_limit_speed()));
-        let highway =
-            self.highway_window
-                .update(highway, road_limit, f64::from(cs.get_v_ego()));
+        let highway = self
+            .highway_window
+            .update(highway, road_limit, f64::from(cs.get_v_ego()));
         // Stock-navi ATC guidance with VehicleNaviAtcSeparateSettings uses its
         // own mode and distance.
         let stock_atc = auto_fresh
