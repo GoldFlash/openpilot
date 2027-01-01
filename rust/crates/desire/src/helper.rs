@@ -2235,9 +2235,12 @@ fn last_lane(side: &SideState) -> bool {
     side.lane_exist_count.counter <= 0 && !side.lane_change_available_geom
 }
 
+const ATC_TURN_DESIRE_DIST_M: f64 = 40.0;
+const ATC_TURN_DESIRE_MAX_KPH: f64 = 40.0;
+
 /// joongyu01/carrot-wip-dev `classify_maneuver_type`: a turn needs two or
 /// more turn points and the road edge over 4 m away on that side, or an ATC
-/// turn within 20 m below 35 km/h with no lane beside the car.
+/// turn within 40 m below 40 km/h with no lane beside the car.
 fn classify(
     input: &Input,
     side: &SideState,
@@ -2261,10 +2264,14 @@ fn classify(
     }
     // Urban 90-degree corners keep the road edge within 2.5 m until the car is
     // already turning: near an ATC turn at turn speed in the outer lane the
-    // turn desire comes at once.
+    // turn desire comes at once. A torque-steered car cannot catch up on a
+    // late, sharp turn, so this starts at 40 m below 40 km/h (the 20 m wait
+    // made the wheel snap past 200 degrees in the last 15 m).
     let distance = input.navigation.x_dist_to_turn;
-    let atc_turn_imminent =
-        atc_turn && (0.0..=20.0).contains(&distance) && speed < 35.0 && !side.lane_available;
+    let atc_turn_imminent = atc_turn
+        && (0.0..=ATC_TURN_DESIRE_DIST_M).contains(&distance)
+        && speed < ATC_TURN_DESIRE_MAX_KPH
+        && !side.lane_available;
     if side.dist_to_edge_far > 4.0 || atc_turn_imminent {
         Maneuver::Turn
     } else {
@@ -2708,12 +2715,14 @@ mod classify_tests {
             classify(&input, &side, true, "", Maneuver::None),
             Maneuver::LaneChange
         );
-        // navigation's turn within 20 m below 35 km/h with no lane beside the car
+        // navigation's turn within 40 m below 40 km/h with no lane beside the car
         side.dist_to_edge_far = 2.5;
         for (kph, distance, lane, expected) in [
             (31., 15., false, Maneuver::Turn),
-            (36., 15., false, Maneuver::None),
-            (31., 25., false, Maneuver::None),
+            (36., 15., false, Maneuver::Turn),
+            (31., 38., false, Maneuver::Turn),
+            (41., 15., false, Maneuver::None),
+            (31., 41., false, Maneuver::None),
             (31., 15., true, Maneuver::None),
             (31., -1., false, Maneuver::None),
         ] {
