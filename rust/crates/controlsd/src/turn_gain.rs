@@ -36,9 +36,92 @@ pub fn apply(curvature: f64, speed: f64, gain: f64) -> f64 {
     curvature * (1. + (gain - 1.) * by_speed * by_curvature)
 }
 
+/// City right turns (one owner's Sorento PHEV, 12/31 drives): in all 11 right
+/// corners of 8-20 m radius the driver took over. Once the model turned, it
+/// asked for about 70% of the curvature the driver then drove (median). A
+/// replay of those corners put the car 3.0 m wide of the driven path at 1.0x
+/// and 1.5 m at 1.2x; the one corner whose request was already enough cut
+/// 2.0 m inside at 1.0x and 4.2 m at 1.2x.
+pub const RIGHT_TURN_GAIN: f64 = 1.2;
+/// The added curvature keeps the lateral acceleration at or below this: the
+/// torque tuning's full-scale acceleration (LateralTorqueAccelFactor 2.5).
+pub const RIGHT_TURN_MAX_ACCEL: f64 = 2.5;
+/// The gain stays on this long after ATC moves past the turn point, for the
+/// part of the corner after it.
+pub const RIGHT_TURN_HOLD_S: f64 = 4.;
+
+/// 1.2x curvature in a slow ATC right turn. Positive curvature turns right.
+#[derive(Default)]
+pub struct RightTurnGain {
+    until: f64,
+}
+
+impl RightTurnGain {
+    /// `atc` is the ATC item (`carrotMan.atcType`); `pressed` the driver's hand.
+    pub fn apply(&mut self, now: f64, atc: &str, pressed: bool, curvature: f64, speed: f64) -> f64 {
+        if pressed {
+            self.until = 0.;
+            return curvature;
+        }
+        if atc == "turn right" {
+            self.until = now + RIGHT_TURN_HOLD_S;
+        }
+        if now >= self.until || !curvature.is_finite() || !speed.is_finite() || curvature <= 0. {
+            return curvature;
+        }
+        let boosted = apply(curvature, speed.max(0.), RIGHT_TURN_GAIN);
+        let cap = (RIGHT_TURN_MAX_ACCEL / speed.max(0.1).powi(2)).max(curvature);
+        boosted.min(cap)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::apply;
+    use super::{apply, RightTurnGain};
+
+    #[test]
+    fn a_slow_atc_right_turn_gets_1_2x_within_the_torque_accel() {
+        let mut g = RightTurnGain::default();
+        let v = 15. / 3.6;
+        assert!((g.apply(0., "turn right", false, 0.05, v) - 0.06).abs() < 1e-12);
+        // 0.13 1/m at 15 km/h is 2.26 m/s2; 1.2x would be 2.7: capped at 2.5.
+        let capped = g.apply(0.1, "turn right", false, 0.13, v);
+        assert!((capped - 2.5 / (v * v)).abs() < 1e-12, "{capped}");
+        // A request already past the cap is left alone, never reduced.
+        assert_eq!(g.apply(0.2, "turn right", false, 0.2, v), 0.2);
+    }
+
+    #[test]
+    fn holds_past_the_turn_point_and_ends() {
+        let mut g = RightTurnGain::default();
+        let v = 15. / 3.6;
+        g.apply(0., "turn right", false, 0.02, v);
+        assert!(g.apply(3.9, "none", false, 0.05, v) > 0.05);
+        assert_eq!(g.apply(4.1, "none", false, 0.05, v), 0.05);
+    }
+
+    #[test]
+    fn never_left_fast_pressed_gentle_or_without_atc() {
+        let mut g = RightTurnGain::default();
+        let v = 15. / 3.6;
+        assert_eq!(g.apply(0., "turn right", false, -0.05, v), -0.05);
+        assert_eq!(g.apply(0., "turn right", false, 0.05, 40. / 3.6), 0.05);
+        assert_eq!(g.apply(0., "turn right", false, 0.005, v), 0.005);
+        assert_eq!(g.apply(0., "turn right", true, 0.05, v), 0.05);
+        // The press also ends the hold.
+        assert_eq!(g.apply(0.5, "none", false, 0.05, v), 0.05);
+        let mut g = RightTurnGain::default();
+        for atc in [
+            "turn left",
+            "atc right",
+            "turn right prepare",
+            "fork right",
+            "none",
+        ] {
+            assert_eq!(g.apply(0., atc, false, 0.05, v), 0.05, "{atc}");
+        }
+        assert!(g.apply(0., "turn right", false, f64::NAN, v).is_nan());
+    }
 
     #[test]
     fn off_at_one_hundred_percent() {

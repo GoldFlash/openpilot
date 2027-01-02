@@ -42,7 +42,7 @@ jobs:
         working-directory: rust
         continue-on-error: true
         run: |
-          if ! cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-carrot-man -- --check > fmt.diff 2>&1; then
+          if ! cargo fmt -p openpilot-blink -p openpilot-desire -p openpilot-carrot-man -p openpilot-controlsd -- --check > fmt.diff 2>&1; then
             body=$(head -c 30000 fmt.diff | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
             echo "::warning title=rustfmt::$body"
             exit 1
@@ -50,6 +50,15 @@ jobs:
       - name: Blink and desire tests
         working-directory: rust
         run: cargo test --locked -p openpilot-blink -p openpilot-desire
+      - name: Controlsd turn gain tests
+        working-directory: rust
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p openpilot-controlsd --lib turn_gain 2>&1 | tee cd.log; then
+            body=$(grep -v '^\s*Compiling\|^\s*Downloaded\|^\s*Downloading' cd.log | tail -c 30000 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=controlsd tests::$body"
+            exit 1
+          fi
       - name: Carrot-man turn tests
         working-directory: rust
         run: |

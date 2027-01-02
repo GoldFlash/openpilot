@@ -88,9 +88,11 @@ pub const RIGHT_TURN_LATE_M: f64 = 7.;
 /// City right turns on the owner's routes are tight: on 12/31 most took 160-330
 /// degrees of wheel (the left turns 110-230) and the driver helped on all 17.
 /// The lateral controller was not at its torque limit there; the corner asked
-/// for more lateral acceleration than the plan gave at 20-27 km/h. A right turn
-/// that keeps the configured speed is capped here and reaches it sooner.
-pub const RIGHT_TURN_MAX_KPH: f64 = 20.;
+/// for more lateral acceleration than the plan gave at 20-27 km/h. At the
+/// torque tuning's 2.5 m/s2, 5 of those 11 corners were out of reach alone at
+/// 20 km/h and none at 15. A right turn that keeps the configured speed is
+/// capped here and reaches it sooner.
+pub const RIGHT_TURN_MAX_KPH: f64 = 15.;
 /// ... extra metres before the turn at which the capped speed is reached.
 pub const RIGHT_TURN_EXTRA_END_M: f64 = 15.;
 
@@ -472,7 +474,7 @@ mod uturn_arrive_tests {
         );
     }
 
-    /// A city right turn at the 25 km/h ATC turn speed slows to 20 km/h, 15 m
+    /// A city right turn at the 25 km/h ATC turn speed slows to 15 km/h, 15 m
     /// sooner; a left turn keeps 25 km/h, and a raised or lower speed is kept.
     #[test]
     fn a_city_right_turn_slows_more_and_sooner() {
@@ -487,7 +489,9 @@ mod uturn_arrive_tests {
         let right = s.auto_turn((2, 100.), Some(&car), true);
         let left = s.auto_turn((1, 100.), Some(&car), true);
         assert_eq!(right.speed, RIGHT_TURN_MAX_KPH);
-        assert!((right.distance - (6. * 20. / 3.6 + RIGHT_TURN_EXTRA_END_M)).abs() < 1e-9);
+        assert!(
+            (right.distance - (6. * RIGHT_TURN_MAX_KPH / 3.6 + RIGHT_TURN_EXTRA_END_M)).abs() < 1e-9
+        );
         assert_eq!(left.speed, 25.);
         assert!((left.distance - 6. * 25. / 3.6).abs() < 1e-9);
         assert!(
@@ -500,10 +504,10 @@ mod uturn_arrive_tests {
         assert_eq!(right_turn_target(15., 15., 25., 6.), (15., 25.));
         assert_eq!(right_turn_target(40., 25., 66.7, 6.), (40., 66.7));
         assert_eq!(right_turn_target(0., 25., 0., 6.), (0., 0.));
-        // Near the turn the right turn holds 20 km/h, the left 25.
+        // Near the turn the right turn holds 15 km/h, the left 25.
         let right = s.auto_turn((2, 45.), Some(&car), true);
         let left = s.auto_turn((1, 45.), Some(&car), true);
-        assert_eq!((right.desired, left.desired), (20., 25.));
+        assert_eq!((right.desired, left.desired), (RIGHT_TURN_MAX_KPH, 25.));
     }
 
     /// carrot_serv test_carrot_serv_vehicle_navi_atc_gating_and_priority: a
@@ -690,8 +694,8 @@ mod uturn_arrive_tests {
             (true, true, 0., 57.6),
             (true, false, 70., 15.),
             (false, true, 70., 57.6),
-            // The city right turn at the 30 km/h setting is capped at 20.
-            (false, false, 70., 20.),
+            // The city right turn at the 30 km/h setting is capped at 15.
+            (false, false, 70., 15.),
         ] {
             let mut s = serv();
             s.nav.road_limit = 30.;
@@ -725,7 +729,7 @@ mod uturn_arrive_tests {
             ..CarState::default()
         };
         // A city right turn at the setting is capped (right_turn_target).
-        assert_eq!(s.auto_turn((2, 100.), Some(&at(50.)), true).speed, 20.);
+        assert_eq!(s.auto_turn((2, 100.), Some(&at(50.)), true).speed, 15.);
         assert_eq!(s.auto_turn((1, 100.), Some(&at(50.)), true).speed, 25.);
         s.vehicle_tbt.active = true;
         s.vehicle_tbt.display_type = 0x47;

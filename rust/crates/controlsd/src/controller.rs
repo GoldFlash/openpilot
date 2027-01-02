@@ -237,6 +237,7 @@ pub struct Controls {
     pub driver_line: crate::driver_line::DriverLine,
     /// Not after a car that turns off to the left (see `turnoff.rs`).
     pub turnoff: crate::turnoff::TurnoffHold,
+    pub right_turn: crate::turn_gain::RightTurnGain,
     pub parallax_steering: ParallaxSteering,
     pub turn_speed: i32,
     pub calibration: [f64; 3],
@@ -305,6 +306,7 @@ impl Controls {
             pocket_hold: crate::pocket_hold::PocketHold::default(),
             driver_line: crate::driver_line::DriverLine::default(),
             turnoff: crate::turnoff::TurnoffHold::default(),
+            right_turn: crate::turn_gain::RightTurnGain::default(),
             parallax_steering: ParallaxSteering::default(),
             turn_speed,
             calibration: [0.; 3],
@@ -558,11 +560,13 @@ impl Controls {
             let turn = if model.lane_change {
                 wish
             } else {
-                crate::turn_gain::apply(
+                let turn = crate::turn_gain::apply(
                     wish,
                     cs.speed,
                     f64::from(params.integer("TurnCurvGain")?) * 0.01,
-                )
+                );
+                self.right_turn
+                    .apply(input.now, atc, cs.steering_pressed, turn, cs.speed)
             };
             let target = turn + correction + boost + pocket + place;
             let tau = drive::laneless_curvature_smooth_tau(cs.speed, target, self.desired)?;
