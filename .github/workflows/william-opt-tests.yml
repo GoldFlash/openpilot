@@ -52,7 +52,13 @@ jobs:
         run: cargo test --locked -p openpilot-blink -p openpilot-desire
       - name: Carrot-man turn tests
         working-directory: rust
-        run: cargo test --locked -p openpilot-carrot-man --lib turn
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p openpilot-carrot-man --lib turn 2>&1 | tee cm.log; then
+            body=$(grep -v '^\s*Compiling\|^\s*Downloaded\|^\s*Downloading' cm.log | tail -c 30000 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=carrot-man tests::$body"
+            exit 1
+          fi
       - name: Card nav turn tests
         working-directory: rust
         run: |
