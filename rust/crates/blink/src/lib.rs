@@ -2,6 +2,7 @@
 //! ported to run in-process (card for SPAS, the Bluetooth daemon for B1)
 //! instead of as a separate Python process.
 pub mod display;
+pub mod fork_lamp;
 pub mod observed;
 pub mod owner;
 pub mod policy;

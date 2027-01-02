@@ -8,6 +8,7 @@
 //! mode, as in carrot.
 use super::{
     display::{DisplayInput, Publisher},
+    fork_lamp::{ForkInput, ForkLamp},
     observed::{self, LowSpeedOwnership, ObservationFeedback, ObservationSignals},
     policy::{AutomaticInput, AutomaticSignals, Command, Hold, Policy, PolicyInput},
     remote::{Remote, RUNTIME},
@@ -98,6 +99,7 @@ pub struct Worker {
     low_speed: LowSpeedOwnership,
     display: Publisher,
     voice: VoiceLaneSignal,
+    fork: ForkLamp,
     voice_tap: ObservationFeedback,
     observation_feedback: ObservationFeedback,
     tap_echo: TapEcho,
@@ -228,6 +230,7 @@ impl Worker {
             low_speed: LowSpeedOwnership::default(),
             display: Publisher::default(),
             voice: VoiceLaneSignal::default(),
+            fork: ForkLamp::default(),
             voice_tap: ObservationFeedback::default(),
             observation_feedback: ObservationFeedback::default(),
             tap_echo: TapEcho::default(),
@@ -365,6 +368,20 @@ impl Worker {
             } else {
                 None
             };
+            // ATC waiting for the lane change to a fork: the lamp goes on now,
+            // not only once the change starts (crate::fork_lamp).
+            let fork = self.fork.update(ForkInput {
+                now,
+                atc_type: &atc_type,
+                lane_change_state: snapshot
+                    .as_ref()
+                    .map_or("off", |(_, m)| m.lane_change_state),
+                direction: side(meta.get_lane_change_direction()?),
+                distance: f64::from(cm.get_x_dist_to_turn()),
+                speed: f64::from(cs.get_v_ego()),
+                valid: auto_valid && lat_active,
+            });
+            let lane = lane.or(fork);
             auto = self.automatic.update(AutomaticInput {
                 now,
                 mode,
@@ -388,6 +405,7 @@ impl Worker {
                 lead_allowed: !matches!(self.tbt.phase, "waiting" | "changing" | "finishing"),
             });
         } else {
+            self.fork.reset();
             self.automatic.update(AutomaticInput {
                 now,
                 mode,

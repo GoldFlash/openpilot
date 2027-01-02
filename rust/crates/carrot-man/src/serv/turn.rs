@@ -85,6 +85,28 @@ pub fn guided_start(
 pub const LEFT_TURN_EARLY_M: f64 = 10.;
 pub const RIGHT_TURN_LATE_M: f64 = 7.;
 
+/// City right turns on the owner's routes are tight: on 12/31 most took 160-330
+/// degrees of wheel (the left turns 110-230) and the driver helped on all 17.
+/// The lateral controller was not at its torque limit there; the corner asked
+/// for more lateral acceleration than the plan gave at 20-27 km/h. A right turn
+/// that keeps the configured speed is capped here and reaches it sooner.
+pub const RIGHT_TURN_MAX_KPH: f64 = 20.;
+/// ... extra metres before the turn at which the capped speed is reached.
+pub const RIGHT_TURN_EXTRA_END_M: f64 = 15.;
+
+/// Speed and end distance of a city right turn: `configured` is the ATC turn
+/// speed setting; a speed raised above it (a shallow junction, a ramp, a
+/// controlled-access road) is left as it is.
+pub fn right_turn_target(speed: f64, configured: f64, end: f64, turn_end: f64) -> (f64, f64) {
+    if speed <= 0. || speed > configured || speed <= RIGHT_TURN_MAX_KPH {
+        return (speed, end);
+    }
+    (
+        RIGHT_TURN_MAX_KPH,
+        turn_end * RIGHT_TURN_MAX_KPH / 3.6 + RIGHT_TURN_EXTRA_END_M,
+    )
+}
+
 /// TMAP's distance to the turn, moved to where the car turns (AtcTurnPointShift).
 pub fn shifted_turn_distance(turn_info: i64, distance: f64) -> f64 {
     match turn_info {
@@ -145,6 +167,7 @@ impl CarrotServ {
                 0.,
             )
         };
+        let configured_turn_speed = turn_speed;
         let mut fork_speed = road_speed;
         let display_type = self.vehicle_tbt.display_type;
         let ramp_fork = if controlled_access && matches!(turn_info, 1..=4) && check {
@@ -261,12 +284,19 @@ impl CarrotServ {
                 turn_end * turn_speed / 3.6,
                 turn_lane_start,
             ),
-            2 => (
-                "turn right",
-                turn_speed,
-                turn_end * turn_speed / 3.6,
-                turn_lane_start,
-            ),
+            2 => {
+                let (speed, end) = if controlled_access || ramp_fork.is_some() {
+                    (turn_speed, turn_end * turn_speed / 3.6)
+                } else {
+                    right_turn_target(
+                        turn_speed,
+                        configured_turn_speed,
+                        turn_end * turn_speed / 3.6,
+                        turn_end,
+                    )
+                };
+                ("turn right", speed, end, turn_lane_start)
+            }
             5 => (
                 "straight",
                 turn_speed,
@@ -440,6 +470,40 @@ mod uturn_arrive_tests {
             s.auto_turn((4, 480.), None, true).kind,
             "fork right prepare"
         );
+    }
+
+    /// A city right turn at the 25 km/h ATC turn speed slows to 20 km/h, 15 m
+    /// sooner; a left turn keeps 25 km/h, and a raised or lower speed is kept.
+    #[test]
+    fn a_city_right_turn_slows_more_and_sooner() {
+        use crate::serv::turn::{right_turn_target, RIGHT_TURN_EXTRA_END_M, RIGHT_TURN_MAX_KPH};
+        let mut s = serv();
+        s.settings.auto_turn_speed = 25.;
+        s.settings.auto_turn_end = 6.;
+        let car = CarState {
+            v_ego: 40. / 3.6,
+            ..CarState::default()
+        };
+        let right = s.auto_turn((2, 100.), Some(&car), true);
+        let left = s.auto_turn((1, 100.), Some(&car), true);
+        assert_eq!(right.speed, RIGHT_TURN_MAX_KPH);
+        assert!((right.distance - (6. * 20. / 3.6 + RIGHT_TURN_EXTRA_END_M)).abs() < 1e-9);
+        assert_eq!(left.speed, 25.);
+        assert!((left.distance - 6. * 25. / 3.6).abs() < 1e-9);
+        assert!(
+            right.desired < left.desired,
+            "{} {}",
+            right.desired,
+            left.desired
+        );
+        // Already at or below the cap, or raised above the setting: unchanged.
+        assert_eq!(right_turn_target(15., 15., 25., 6.), (15., 25.));
+        assert_eq!(right_turn_target(40., 25., 66.7, 6.), (40., 66.7));
+        assert_eq!(right_turn_target(0., 25., 0., 6.), (0., 0.));
+        // Near the turn the right turn holds 20 km/h, the left 25.
+        let right = s.auto_turn((2, 45.), Some(&car), true);
+        let left = s.auto_turn((1, 45.), Some(&car), true);
+        assert_eq!((right.desired, left.desired), (20., 25.));
     }
 
     /// carrot_serv test_carrot_serv_vehicle_navi_atc_gating_and_priority: a
