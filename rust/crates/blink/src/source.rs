@@ -133,6 +133,14 @@ fn gear_name(gear: car_state::GearShifter) -> &'static str {
     }
 }
 
+/// The lamp lead: the turn-lane lead, or earlier where ATC slows sooner.
+fn lead_distance(lane: Option<f64>, slowdown: Option<f64>) -> Option<f64> {
+    match (lane, slowdown) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn side(direction: LaneChangeDirection) -> Option<Side> {
     match direction {
         LaneChangeDirection::Left => Some(Side::Left),
@@ -397,9 +405,18 @@ impl Worker {
                 travel: travelled,
                 pressed: cs.get_steering_pressed(),
                 torque: f64::from(cs.get_steering_torque()),
-                lead: crate::turn_journey::early_distance(
-                    f64::from(cm.get_n_road_limit_speed()),
-                    f64::from(cs.get_v_ego()),
+                lead: lead_distance(
+                    crate::turn_journey::early_distance(
+                        f64::from(cm.get_n_road_limit_speed()),
+                        f64::from(cs.get_v_ego()),
+                    ),
+                    crate::turn_journey::slowdown_distance(
+                        &atc_type,
+                        f64::from(cs.get_v_ego()),
+                        f64::from(crate::setting_int(settings, "AutoTurnControlSpeedTurn")),
+                        f64::from(crate::setting_int(settings, "AutoTurnControlTurnEnd")),
+                        f64::from(crate::setting_int(settings, "AutoNaviSpeedDecelRate")) / 100.,
+                    ),
                 ),
                 // Never take over a TBT lane change that already owns the lamp.
                 lead_allowed: !matches!(self.tbt.phase, "waiting" | "changing" | "finishing"),

@@ -19,6 +19,52 @@ pub fn early_distance(limit_kph: f64, speed: f64) -> Option<f64> {
     Some((lane + 3. * (limit_kph / 3.6).max(speed)).clamp(30., EARLY_MAX_M))
 }
 
+/// Lamp lead before ATC starts slowing for a turn (s of travel).
+pub const SLOWDOWN_LEAD_S: f64 = 2.;
+/// carrot-man `RIGHT_TURN_MAX_KPH` / `RIGHT_TURN_EXTRA_END_M`: a city right
+/// turn slows to at most this, reached this many metres sooner.
+pub const RIGHT_TURN_MAX_KPH: f64 = 15.;
+pub const RIGHT_TURN_EXTRA_END_M: f64 = 15.;
+
+/// Where ATC starts slowing for the turn ahead, plus `SLOWDOWN_LEAD_S`.
+///
+/// carrot-man `auto_turn` asks `sqrt(vt^2 + 2 a (d - end - 2 vt))` for the
+/// turn at speed `vt` (`AutoTurnControlSpeedTurn`), `end` =
+/// `AutoTurnControlTurnEnd` x `vt` / 3.6 (+15 m for a right turn), `a` =
+/// `AutoNaviSpeedDecelRate` / 100. On 40 km/h roads driven at 50 km/h the
+/// turn-lane lead (113 m) came after that (about 120 m) in 5 of 65 right turns.
+/// Lamp only; `None` when there is nothing to slow for.
+pub fn slowdown_distance(
+    atc_type: &str,
+    speed: f64,
+    turn_speed_kph: f64,
+    turn_end: f64,
+    decel: f64,
+) -> Option<f64> {
+    let side = atc_direction(atc_type)?;
+    if ![speed, turn_speed_kph, turn_end, decel]
+        .iter()
+        .all(|v| v.is_finite())
+        || turn_speed_kph <= 0.
+        || turn_end < 0.
+        || decel <= 0.
+    {
+        return None;
+    }
+    let (kph, extra) = if side == Side::Right && turn_speed_kph > RIGHT_TURN_MAX_KPH {
+        (RIGHT_TURN_MAX_KPH, RIGHT_TURN_EXTRA_END_M)
+    } else {
+        (turn_speed_kph, 0.)
+    };
+    let target = kph / 3.6;
+    if speed <= target {
+        return None;
+    }
+    let brake = (speed * speed - target * target) / (2. * decel);
+    let start = turn_end * target + extra + 2. * target + brake;
+    Some((start + SLOWDOWN_LEAD_S * speed).min(EARLY_MAX_M))
+}
+
 /// Turn direction of an ATC item (never a fork).
 pub fn atc_direction(atc_type: &str) -> Option<Side> {
     [Side::Left, Side::Right].into_iter().find(|side| {
@@ -103,8 +149,8 @@ pub struct TurnJourney {
     pub pending: Option<(Side, f64)>,
     pub reason: &'static str,
     pub cancelled_until: f64,
-    /// `(epoch, turn)` of the last completed turn, so it is not led again.
-    finished: Option<(u64, f64)>,
+    /// `(epoch, turn, side)` of the last completed turn, so it is not led again.
+    finished: Option<(u64, f64, Side)>,
 }
 
 pub struct JourneyInput<'a> {
@@ -208,8 +254,10 @@ impl TurnJourney {
             i.lead,
             i.distance,
         ) {
-            let done = self.finished.is_some_and(|(epoch, turn)| {
-                epoch == travel.0 && (travel.1 + distance - turn).abs() < 30.
+            // A turn the other way right after (12/09, 12/29 18:11: left, then
+            // right 19 m on) is a new turn, not the finished one.
+            let done = self.finished.is_some_and(|(epoch, turn, done_side)| {
+                epoch == travel.0 && done_side == side && (travel.1 + distance - turn).abs() < 30.
             });
             if lead.is_finite()
                 && distance.is_finite()
@@ -283,7 +331,7 @@ impl TurnJourney {
             && i.speed >= 1. / 3.6;
         let expired = travel.1 >= a.end && (complete || travel.1 >= a.end + 30.);
         if returned || expired {
-            self.finished = Some((a.epoch, a.turn));
+            self.finished = Some((a.epoch, a.turn, a.direction));
             self.active = None;
             self.reason = "completed";
             if let Some((next_direction, next_turn)) = self.pending.take() {
@@ -423,6 +471,43 @@ mod tests {
         assert_eq!(
             j.step(7., "atc right", 66., 105., true, 0., -1.6),
             Some(Side::Right)
+        );
+    }
+
+    #[test]
+    fn a_turn_the_other_way_right_after_a_completed_one_leads_at_once() {
+        let mut j = J::new();
+        assert!(j.step(1., "atc left", 100., 0., true, 0., 0.).is_some());
+        assert!(j.step(5., "turn left", 5., 95., true, 120., -1.).is_some());
+        assert_eq!(j.step(6., "turn right", 12., 99., true, 30., -1.6), None);
+        assert_eq!(j.0.reason, "completed");
+        assert_eq!(
+            j.step(6.1, "turn right", 11.8, 99.2, true, 0., -1.6),
+            Some(Side::Right)
+        );
+    }
+
+    #[test]
+    fn the_lamp_leads_the_atc_slowdown_by_two_seconds() {
+        // 50 km/h toward a right turn: 25 km/h setting capped at 15, end 6 s.
+        let v = 50. / 3.6;
+        let t = 15. / 3.6;
+        let want = 6. * t + 15. + 2. * t + (v * v - t * t) / 2.4 + 2. * v;
+        let got = slowdown_distance("atc right", v, 25., 6., 1.2).unwrap();
+        assert!((got - want).abs() < 1e-9 && got > 140., "{got}");
+        // A left turn keeps 25 km/h and its end.
+        let t = 25. / 3.6;
+        let want = 6. * t + 2. * t + (v * v - t * t) / 2.4 + 2. * v;
+        let got = slowdown_distance("turn left", v, 25., 6., 1.2).unwrap();
+        assert!((got - want).abs() < 1e-9);
+        // Already slow, not a turn, or bad settings: nothing.
+        assert_eq!(slowdown_distance("atc right", 4., 25., 6., 1.2), None);
+        assert_eq!(slowdown_distance("fork right", v, 25., 6., 1.2), None);
+        assert_eq!(slowdown_distance("atc right", v, 0., 6., 1.2), None);
+        assert_eq!(slowdown_distance("atc right", v, 25., 6., 0.), None);
+        assert_eq!(
+            slowdown_distance("atc right", 80., 25., 6., 1.2),
+            Some(EARLY_MAX_M)
         );
     }
 
