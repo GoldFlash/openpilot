@@ -690,7 +690,8 @@ mod uturn_arrive_tests {
             (true, true, 0., 57.6),
             (true, false, 70., 15.),
             (false, true, 70., 57.6),
-            (false, false, 70., 30.),
+            // The city right turn at the 30 km/h setting is capped at 20.
+            (false, false, 70., 20.),
         ] {
             let mut s = serv();
             s.nav.road_limit = 30.;
@@ -723,7 +724,9 @@ mod uturn_arrive_tests {
             v_ego: kph / 3.6,
             ..CarState::default()
         };
-        assert_eq!(s.auto_turn((2, 100.), Some(&at(50.)), true).speed, 25.);
+        // A city right turn at the setting is capped (right_turn_target).
+        assert_eq!(s.auto_turn((2, 100.), Some(&at(50.)), true).speed, 20.);
+        assert_eq!(s.auto_turn((1, 100.), Some(&at(50.)), true).speed, 25.);
         s.vehicle_tbt.active = true;
         s.vehicle_tbt.display_type = 0x47;
         assert_eq!(s.auto_turn((1, 100.), Some(&at(50.)), true).speed, 40.);
